@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   BellRing,
+  Boxes,
   CheckCircle2,
   ClipboardList,
   Phone,
@@ -13,6 +14,7 @@ import {
   Shield,
   CalendarClock,
   MessageCircle,
+  Users,
   X,
   XCircle,
   Trash2,
@@ -29,18 +31,24 @@ import {
   ProductId,
   StoreConfig,
   TeamMember,
+  WholesaleUser,
 } from '../types';
 import {
   cancelOrderInFirestore,
   loadCachedTeamMembers,
+  loadCachedWholesaleUsers,
   markOrderCashCollected,
   normalizeIdentifier,
   removeTeamMember,
+  removeWholesaleUser,
   respondToOrderInFirestore,
   saveStoreConfigToFirestore,
   subscribeTeamMembers,
+  subscribeWholesaleUsers,
   updateOrderStatusInFirestore,
+  updateProductStockInFirestore,
   upsertTeamMember,
+  upsertWholesaleUser,
 } from '../lib/firebase';
 import {
   InAppNotification,
@@ -69,7 +77,7 @@ interface AdminPanelProps {
   onLogout: () => void;
 }
 
-type AdminTab = 'orders' | 'upi_qr' | 'team' | 'settings';
+type AdminTab = 'orders' | 'stock' | 'customers' | 'upi_qr' | 'team' | 'settings';
 type OrderFilter =
   | 'all'
   | 'pending'
@@ -122,6 +130,26 @@ export function AdminPanel({
   const [memberPin, setMemberPin] = useState('');
   const [teamNotice, setTeamNotice] = useState<string | null>(null);
 
+  // Customers (Wholesale Shopkeepers) state
+  const [customers, setCustomers] = useState<WholesaleUser[]>(() =>
+    loadCachedWholesaleUsers()
+  );
+  const [custShopName, setCustShopName] = useState('');
+  const [custOwnerName, setCustOwnerName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custEmail, setCustEmail] = useState('');
+  const [custAddress, setCustAddress] = useState('');
+  const [customerNotice, setCustomerNotice] = useState<string | null>(null);
+
+  // Quick Stock state
+  const [stockDraft, setStockDraft] = useState<Record<ProductId, number>>({
+    sweet_dhoi: config.products.sweet_dhoi.stock,
+    plain_dhoi: config.products.plain_dhoi.stock,
+    rasmalai: config.products.rasmalai.stock,
+  });
+  const [savingStock, setSavingStock] = useState(false);
+  const [stockFeedback, setStockFeedback] = useState<string | null>(null);
+
   // Settings form state
   const [draftConfig, setDraftConfig] = useState<StoreConfig>(config);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -129,12 +157,19 @@ export function AdminPanel({
 
   useEffect(() => {
     setDraftConfig(config);
+    setStockDraft({
+      sweet_dhoi: config.products.sweet_dhoi.stock,
+      plain_dhoi: config.products.plain_dhoi.stock,
+      rasmalai: config.products.rasmalai.stock,
+    });
   }, [config]);
 
   useEffect(() => {
     const unsubTeam = subscribeTeamMembers((list) => setTeamMembers(list));
+    const unsubCustomers = subscribeWholesaleUsers((list) => setCustomers(list));
     return () => {
       unsubTeam();
+      unsubCustomers();
     };
   }, []);
 
@@ -275,6 +310,66 @@ export function AdminPanel({
     );
   };
 
+  const handleSaveStock = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    setSavingStock(true);
+    setStockFeedback(null);
+
+    const res = await updateProductStockInFirestore(stockDraft);
+    setSavingStock(false);
+    setStockFeedback(
+      res.cloudSaved
+        ? 'Live item stock updated in Firestore.'
+        : `Saved locally; Firestore sync notice: ${res.error}`
+    );
+  };
+
+  const handleAddCustomer = async (e: FormEvent) => {
+    e.preventDefault();
+    setCustomerNotice(null);
+    const cleanPhone = custPhone.replace(/\D/g, '').slice(-10);
+    if (custShopName.trim().length < 2 || cleanPhone.length < 10) {
+      setCustomerNotice('Enter Shop Name and valid 10-digit Phone Number.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const record: WholesaleUser = {
+      id: `shop-${cleanPhone}`,
+      shopName: custShopName.trim(),
+      ownerName: custOwnerName.trim(),
+      phone: cleanPhone,
+      ...(custEmail.trim()
+        ? { email: normalizeIdentifier(custEmail) }
+        : {}),
+      address: custAddress.trim() || 'Aizawl',
+      status: 'approved',
+      createdAt: now,
+      approvedAt: now,
+      approvedBy: currentMember.name,
+    };
+
+    await upsertWholesaleUser(record);
+    setCustShopName('');
+    setCustOwnerName('');
+    setCustPhone('');
+    setCustEmail('');
+    setCustAddress('');
+    setCustomerNotice(`Saved ${record.shopName} (${record.phone}) to Customers.`);
+  };
+
+  const handleToggleCustomerBlock = async (user: WholesaleUser) => {
+    await upsertWholesaleUser({
+      ...user,
+      status: user.status === 'blocked' ? 'approved' : 'blocked',
+    });
+  };
+
+  const handleDeleteCustomer = async (userId: string) => {
+    await removeWholesaleUser(userId);
+  };
+
   const updateProductField = (
     id: ProductId,
     field: 'price' | 'bulkPrice' | 'bulkMinQty' | 'stock',
@@ -364,6 +459,32 @@ export function AdminPanel({
               >
                 <ClipboardList className="w-3.5 h-3.5" />
                 Orders ({orders.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('stock')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'stock'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <Boxes className="w-3.5 h-3.5" />
+                Stock
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('customers')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'customers'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                Customers ({customers.length})
               </button>
 
               <button
@@ -927,6 +1048,271 @@ export function AdminPanel({
                         qrOrderContext.totalAmount
                       )})`}
                 </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: ITEM STOCK MANAGEMENT */}
+        {activeTab === 'stock' && (
+          <form
+            onSubmit={handleSaveStock}
+            className="space-y-5 max-w-3xl mx-auto"
+          >
+            {!isOwner && (
+              <div className="rounded-2xl border border-[#D5E0EC] bg-white p-4 flex items-center gap-3 text-xs text-[#4E657E]">
+                <Lock className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                <span>
+                  Staff can view live stock counts. Only an Admin (Owner) can save stock updates.
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              {PRODUCT_ORDER.map((id) => {
+                const product = config.products[id];
+                const currentDraft = stockDraft[id] ?? 0;
+
+                return (
+                  <div
+                    key={id}
+                    className="bg-white rounded-2xl border border-[#D5E0EC] p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-bold text-[#132B45]">
+                          {product.name}
+                        </h3>
+                        <p className="text-xs text-[#4E657E]">
+                          Live Store Stock:{' '}
+                          <span className="font-semibold text-[#132B45] tabular-nums">
+                            {product.stock} cups
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor={`stock-${id}`}
+                          className="text-xs font-semibold text-[#4E657E]"
+                        >
+                          Updated Stock:
+                        </label>
+                        <input
+                          id={`stock-${id}`}
+                          type="number"
+                          min={0}
+                          disabled={!isOwner}
+                          value={currentDraft}
+                          onChange={(e) =>
+                            setStockDraft((prev) => ({
+                              ...prev,
+                              [id]: Math.max(
+                                0,
+                                Math.floor(Number(e.target.value) || 0)
+                              ),
+                            }))
+                          }
+                          className="w-28 min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-base font-mono font-bold text-center tabular-nums text-[#132B45] disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+
+                    {isOwner && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[-10, 10, 25, 50, 100].map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            onClick={() =>
+                              setStockDraft((prev) => ({
+                                ...prev,
+                                [id]: Math.max(0, (prev[id] ?? 0) + delta),
+                              }))
+                            }
+                            className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] tabular-nums cursor-pointer"
+                          >
+                            {delta > 0 ? `+${delta}` : delta} cups
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {stockFeedback && (
+              <p className="text-xs font-medium text-[#166534] bg-white border border-[#D5E0EC] rounded-xl px-4 py-3">
+                {stockFeedback}
+              </p>
+            )}
+
+            {isOwner && (
+              <button
+                type="submit"
+                disabled={savingStock}
+                className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-4 h-4" />
+                {savingStock ? 'Updating Stock...' : 'Save Stock Updates'}
+              </button>
+            )}
+          </form>
+        )}
+
+        {/* TAB: SAVED CUSTOMERS (WHOLESALE SHOPKEEPERS) */}
+        {activeTab === 'customers' && (
+          <div className="space-y-6 max-w-4xl mx-auto">
+            <form
+              onSubmit={handleAddCustomer}
+              className="bg-white rounded-2xl border border-[#D5E0EC] p-5 space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#1D4B7A]" />
+                <h2 className="text-base font-bold text-[#132B45]">
+                  Save Customer / Wholesale Shopkeeper
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={custShopName}
+                  onChange={(e) => setCustShopName(e.target.value)}
+                  placeholder="Shop Name (Dawr Hming)"
+                  className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                />
+                <input
+                  type="text"
+                  value={custOwnerName}
+                  onChange={(e) => setCustOwnerName(e.target.value)}
+                  placeholder="Owner Name"
+                  className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                />
+                <input
+                  type="tel"
+                  required
+                  value={custPhone}
+                  onChange={(e) => setCustPhone(e.target.value)}
+                  placeholder="10-digit Mobile"
+                  className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono text-[#132B45]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="email"
+                  value={custEmail}
+                  onChange={(e) => setCustEmail(e.target.value)}
+                  placeholder="Email (optional)"
+                  className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                />
+                <input
+                  type="text"
+                  value={custAddress}
+                  onChange={(e) => setCustAddress(e.target.value)}
+                  placeholder="Veng / Delivery Address"
+                  className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                />
+              </div>
+
+              {customerNotice && (
+                <p className="text-xs font-medium text-[#166534]">
+                  {customerNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Customer to Portal
+              </button>
+            </form>
+
+            <div className="space-y-3">
+              <h3 className="text-base font-bold text-[#132B45]">
+                Registered Customers ({customers.length})
+              </h3>
+
+              {customers.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] p-8 text-center text-sm text-[#4E657E]">
+                  No customers logged in yet. When customers sign in with phone/email, they appear here automatically.
+                </div>
+              ) : (
+                customers.map((cust) => (
+                  <div
+                    key={cust.id}
+                    className="bg-white rounded-2xl border border-[#D5E0EC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#132B45]">
+                          {cust.shopName}
+                        </span>
+                        {cust.ownerName && (
+                          <span className="text-xs text-[#4E657E]">
+                            ({cust.ownerName})
+                          </span>
+                        )}
+                        <span
+                          className={`text-xs font-semibold ${
+                            cust.status === 'blocked'
+                              ? 'text-[#991B1B]'
+                              : 'text-[#166534]'
+                          }`}
+                        >
+                          · {cust.status === 'blocked' ? 'Blocked' : 'Active'}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-[#4E657E] flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <a
+                          href={`tel:${cust.phone}`}
+                          className="font-mono text-[#132B45] hover:underline inline-flex items-center gap-1"
+                        >
+                          <Phone className="w-3 h-3 text-[#1D4B7A]" />
+                          {cust.phone}
+                        </a>
+                        {cust.email && <span>{cust.email}</span>}
+                        <span>Veng: {cust.address}</span>
+                        {cust.locationUrl && (
+                          <a
+                            href={cust.locationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-[#1D4B7A] underline"
+                          >
+                            <MapPin className="w-3 h-3" />
+                            Map
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {isOwner && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCustomerBlock(cust)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                        >
+                          {cust.status === 'blocked' ? 'Activate' : 'Block'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomer(cust.id)}
+                          aria-label={`Remove ${cust.shopName}`}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#D5E0EC] text-[#4E657E] hover:text-[#991B1B] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
               )}
             </div>
           </div>

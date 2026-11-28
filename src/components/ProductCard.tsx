@@ -59,11 +59,20 @@ export function ProductCard({
       {/* Card Content */}
       <div className="p-5 flex-1 flex flex-col justify-between gap-4">
         <div>
-          <div className="flex items-center justify-between gap-2 text-xs text-[#4E657E]">
-            <span>Wholesale {product.unit}</span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">
-              {outOfStock ? 'Out of stock' : `${product.stock} cups ready`}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#4E657E]">Wholesale {product.unit}</span>
+            <span
+              className={`font-semibold tabular-nums ${
+                outOfStock
+                  ? 'text-[#991B1B]'
+                  : product.stock <= 25
+                  ? 'text-[#B45309]'
+                  : 'text-[#166534]'
+              }`}
+            >
+              {outOfStock
+                ? 'Out of Stock (0 left)'
+                : `In Stock: ${product.stock} cups`}
             </span>
           </div>
 

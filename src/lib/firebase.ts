@@ -46,6 +46,7 @@ const LOCAL_CONFIG_KEY = 'k9_dairy_store_config_cache';
 const LOCAL_USERS_KEY = 'k9_dairy_wholesale_users_cache';
 const LOCAL_TEAM_KEY = 'k9_dairy_team_members_cache';
 const SESSION_KEY = 'k9_dairy_active_session';
+const CUSTOMER_SESSION_KEY = 'k9_dairy_customer_session';
 
 export const DEFAULT_OWNER_MEMBER: TeamMember = {
   id: 'owner-primary',
@@ -94,6 +95,27 @@ export async function signOutAll() {
     await firebaseSignOut(auth);
   } catch {
     // Ignore if not signed into Firebase Auth popup
+  }
+}
+
+export function loadSavedCustomerUser(): WholesaleUser | null {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as WholesaleUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomerUserSession(user: WholesaleUser | null) {
+  try {
+    if (!user) {
+      localStorage.removeItem(CUSTOMER_SESSION_KEY);
+    } else {
+      localStorage.setItem(CUSTOMER_SESSION_KEY, JSON.stringify(user));
+    }
+  } catch {
+    // Ignore
   }
 }
 
@@ -198,6 +220,68 @@ export async function saveStoreConfigToFirestore(
   }
 }
 
+export async function updateProductStockInFirestore(
+  stockUpdates: Partial<Record<import('../types').ProductId, number>>
+): Promise<{ cloudSaved: boolean; error?: string }> {
+  let baseConfig = loadCachedConfig();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
+    if (snap.exists()) {
+      baseConfig = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
+    }
+  } catch {
+    // Fallback to cached config
+  }
+
+  const nextProducts = { ...baseConfig.products };
+  for (const id of PRODUCT_ORDER) {
+    if (stockUpdates[id] !== undefined) {
+      nextProducts[id] = {
+        ...nextProducts[id],
+        stock: Math.max(0, Math.floor(Number(stockUpdates[id]) || 0)),
+      };
+    }
+  }
+
+  return saveStoreConfigToFirestore({
+    ...baseConfig,
+    products: nextProducts,
+  });
+}
+
+async function adjustStockByOrderItems(
+  items: DairyOrder['items'],
+  direction: 'deduct' | 'restore'
+) {
+  if (!items || items.length === 0) return;
+
+  let baseConfig = loadCachedConfig();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
+    if (snap.exists()) {
+      baseConfig = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
+    }
+  } catch {
+    // Fallback to cached config
+  }
+
+  const nextProducts = { ...baseConfig.products };
+  for (const item of items) {
+    const current = nextProducts[item.productId];
+    if (!current) continue;
+    const delta = direction === 'deduct' ? -item.quantity : item.quantity;
+    nextProducts[item.productId] = {
+      ...current,
+      stock: Math.max(0, current.stock + delta),
+    };
+  }
+
+  await saveStoreConfigToFirestore({
+    ...baseConfig,
+    products: nextProducts,
+  });
+}
+
 // ---------------- Wholesale Shopkeepers (Allowlist) ----------------
 
 export function loadCachedWholesaleUsers(): WholesaleUser[] {
@@ -286,6 +370,45 @@ export interface ShopkeeperSignInPayload {
   passcode?: string;
 }
 
+export async function loginCustomerByPhoneOrEmail(
+  rawIdentifier: string
+): Promise<{
+  ok: boolean;
+  user?: WholesaleUser;
+  notFound?: boolean;
+  message?: string;
+}> {
+  const norm = normalizeIdentifier(rawIdentifier);
+  if (!norm || norm.length < 4) {
+    return { ok: false, message: 'Enter your registered 10-digit phone or email.' };
+  }
+
+  const users = await fetchAllWholesaleUsers();
+  const match = users.find(
+    (u) =>
+      (u.phone && normalizeIdentifier(u.phone) === norm) ||
+      (u.email && normalizeIdentifier(u.email) === norm)
+  );
+
+  if (!match) {
+    return {
+      ok: false,
+      notFound: true,
+      message: 'No saved shop found for this phone/email. Enter your shop details below to register & log in.',
+    };
+  }
+
+  if (match.status === 'blocked') {
+    return {
+      ok: false,
+      message: 'Access for this shop has been disabled by K9 Dairy Delights.',
+    };
+  }
+
+  saveCustomerUserSession(match);
+  return { ok: true, user: match };
+}
+
 export async function authenticateWholesaleUser(
   payload: ShopkeeperSignInPayload
 ): Promise<{
@@ -294,9 +417,9 @@ export async function authenticateWholesaleUser(
   message?: string;
 }> {
   const normPhone = normalizeIdentifier(payload.phone);
-  const normEmail = normalizeIdentifier(payload.email);
-  if (!normPhone || !normEmail) {
-    return { ok: false, message: 'Enter your phone number and email.' };
+  const normEmail = payload.email ? normalizeIdentifier(payload.email) : '';
+  if (!normPhone || normPhone.length < 10) {
+    return { ok: false, message: 'Please enter a valid 10-digit mobile number.' };
   }
 
   const users = await fetchAllWholesaleUsers();
@@ -319,7 +442,7 @@ export async function authenticateWholesaleUser(
     shopName: payload.shopName.trim(),
     ownerName: payload.ownerName.trim(),
     phone: normPhone,
-    email: normEmail,
+    ...(normEmail ? { email: normEmail } : match?.email ? { email: match.email } : {}),
     address: payload.address.trim(),
     ...(payload.locationUrl?.trim()
       ? { locationUrl: payload.locationUrl.trim() }
@@ -332,6 +455,7 @@ export async function authenticateWholesaleUser(
   };
 
   await upsertWholesaleUser(userRecord);
+  saveCustomerUserSession(userRecord);
   return { ok: true, user: userRecord };
 }
 
@@ -546,8 +670,10 @@ export async function placeOrderInFirestore(
 
   try {
     await setDoc(doc(db, 'orders', order.orderId), order);
+    await adjustStockByOrderItems(order.items, 'deduct');
     return { cloudSaved: true };
   } catch (err) {
+    await adjustStockByOrderItems(order.items, 'deduct').catch(() => {});
     return {
       cloudSaved: false,
       error: err instanceof Error ? err.message : 'Unable to save order to Firestore.',
@@ -639,6 +765,11 @@ export async function cancelOrderInFirestore(
   cancelledBy: string
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
+  const prevOrder = loadCachedOrders().find((o) => o.orderId === orderId);
+  const shouldRestoreStock =
+    prevOrder &&
+    (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
+
   const cached = loadCachedOrders().map((o) =>
     o.orderId === orderId
       ? {
@@ -657,6 +788,9 @@ export async function cancelOrderInFirestore(
       cancelledBy,
       cancelledAt: now,
     });
+    if (shouldRestoreStock && prevOrder) {
+      await adjustStockByOrderItems(prevOrder.items, 'restore');
+    }
     return { cloudSaved: true };
   } catch (err) {
     return {

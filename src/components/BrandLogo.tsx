@@ -1,8 +1,12 @@
+import { useId } from 'react';
+
 interface BrandLogoProps {
   className?: string;
 }
 
 export function BrandLogo({ className = 'w-10 h-10' }: BrandLogoProps) {
+  const arcId = useId();
+
   return (
     <svg
       viewBox="0 0 120 120"
@@ -11,41 +15,54 @@ export function BrandLogo({ className = 'w-10 h-10' }: BrandLogoProps) {
       className={className}
       aria-hidden="true"
     >
-      {/* Cream splash shield with deep dairy navy border */}
+      <defs>
+        {/* Curved arc path matching the navy ribbon sweep */}
+        <path id={arcId} d="M 16 88 Q 60 108 104 88" />
+      </defs>
+
+      {/* Organic cream milk splash without any shield shape */}
       <path
-        d="M20 26C20 19 26 15 34 15C44 15 54 19 64 17C73 15 80 8 88 10C93 11 94 17 89 20C95 19 102 18 104 23C105 27 100 30 96 31C101 34 103 40 102 48L99 78C97 96 76 108 60 113C44 108 23 96 21 78L18 48C17 39 20 32 20 26Z"
+        d="M21 44C17 31 27 21 39 24C45 14 60 13 68 21C76 11 91 12 95 23C104 24 108 35 100 43C105 53 102 68 95 77C86 88 73 95 60 95C47 95 34 88 25 77C18 68 15 54 21 44Z"
         fill="#F4E8CF"
         stroke="#1D4B7A"
-        strokeWidth="4.5"
+        strokeWidth="4.2"
         strokeLinejoin="round"
       />
-      {/* Splash droplet accent */}
+      {/* Splash droplet accents */}
       <ellipse
-        cx="104"
-        cy="11"
+        cx="103"
+        cy="16"
         rx="5"
         ry="4"
-        transform="rotate(-25 104 11)"
+        transform="rotate(-25 103 16)"
         fill="#F4E8CF"
         stroke="#1D4B7A"
         strokeWidth="3"
       />
+      <circle
+        cx="23"
+        cy="19"
+        r="3.5"
+        fill="#F4E8CF"
+        stroke="#1D4B7A"
+        strokeWidth="2.8"
+      />
       {/* Soft cream inner highlight */}
       <path
-        d="M27 30C27 25 32 22 38 22C47 22 57 26 67 24C74 23 82 22 88 26"
+        d="M29 36C31 28 38 26 45 29C52 22 63 22 69 27"
         stroke="#FFFBF2"
-        strokeWidth="3.5"
+        strokeWidth="3.2"
         strokeLinecap="round"
       />
 
       {/* Bold K9 mark with crisp white outline */}
       <text
         x="60"
-        y="69"
+        y="68"
         textAnchor="middle"
         fontFamily="Outfit, Plus Jakarta Sans, sans-serif"
         fontWeight="800"
-        fontSize="46"
+        fontSize="45"
         letterSpacing="-2"
         fill="#1D4B7A"
         stroke="#FFFFFF"
@@ -57,23 +74,24 @@ export function BrandLogo({ className = 'w-10 h-10' }: BrandLogoProps) {
 
       {/* Curved navy ribbon banner */}
       <path
-        d="M10 75C34 86 86 86 110 75L106 96C82 106 38 106 14 96L10 75Z"
+        d="M8 75C33 88 87 88 112 75L107 96C83 108 37 108 13 96L8 75Z"
         fill="#1D4B7A"
         stroke="#FFFFFF"
         strokeWidth="2.5"
         strokeLinejoin="round"
       />
+
+      {/* Curved DAIRY DELIGHTS text following the ribbon arc */}
       <text
-        x="60"
-        y="93"
-        textAnchor="middle"
         fontFamily="Outfit, Plus Jakarta Sans, sans-serif"
         fontWeight="700"
-        fontSize="11.5"
+        fontSize="10"
         letterSpacing="0.8"
         fill="#FFFFFF"
       >
-        DAIRY DELIGHTS
+        <textPath href={`#${arcId}`} startOffset="50%" textAnchor="middle">
+          DAIRY DELIGHTS
+        </textPath>
       </text>
     </svg>
   );

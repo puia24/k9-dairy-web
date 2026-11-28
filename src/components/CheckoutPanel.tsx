@@ -8,8 +8,10 @@ import {
   RotateCcw,
   XCircle,
   MapPin,
+  UserCheck,
+  LogIn,
 } from 'lucide-react';
-import { DairyOrder, ProductId, StoreConfig } from '../types';
+import { DairyOrder, ProductId, StoreConfig, WholesaleUser } from '../types';
 import {
   buildWhatsAppOrderUrl,
   computeOrderSummary,
@@ -17,7 +19,9 @@ import {
   generateOrderId,
 } from '../lib/pricing';
 import {
+  authenticateWholesaleUser,
   cancelOrderInFirestore,
+  loginCustomerByPhoneOrEmail,
   placeOrderInFirestore,
 } from '../lib/firebase';
 
@@ -72,6 +76,9 @@ function recordLocalOrderId(orderId: string) {
 interface CheckoutPanelProps {
   quantities: Record<ProductId, number>;
   config: StoreConfig;
+  customerUser: WholesaleUser | null;
+  onCustomerLoggedIn: (user: WholesaleUser) => void;
+  onCustomerLogout: () => void;
   onResetCart: () => void;
   onUpdateQuantity: (id: ProductId, qty: number) => void;
   onOrderActivity: (phone: string) => void;
@@ -81,6 +88,9 @@ interface CheckoutPanelProps {
 export function CheckoutPanel({
   quantities,
   config,
+  customerUser,
+  onCustomerLoggedIn,
+  onCustomerLogout,
   onResetCart,
   onUpdateQuantity,
   onOrderActivity,
@@ -89,6 +99,12 @@ export function CheckoutPanel({
   const summary = computeOrderSummary(quantities, config);
   const initialProfile = loadShopProfile();
 
+  // Quick login state (when customerUser is null)
+  const [quickIdentifier, setQuickIdentifier] = useState('');
+  const [quickLoggingIn, setQuickLoggingIn] = useState(false);
+  const [quickLoginError, setQuickLoginError] = useState<string | null>(null);
+
+  // First-time registration & order form state (hidden completely once logged in)
   const [shopName, setShopName] = useState(initialProfile.shopName);
   const [ownerName, setOwnerName] = useState(initialProfile.ownerName);
   const [phone, setPhone] = useState(initialProfile.phone);
@@ -104,6 +120,34 @@ export function CheckoutPanel({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
+
+  const handleQuickLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setQuickLoginError(null);
+    setQuickLoggingIn(true);
+    const res = await loginCustomerByPhoneOrEmail(quickIdentifier);
+    setQuickLoggingIn(false);
+
+    if (res.ok && res.user) {
+      onCustomerLoggedIn(res.user);
+      return;
+    }
+
+    if (res.notFound) {
+      const trimmed = quickIdentifier.trim();
+      if (trimmed.includes('@')) {
+        setEmail(trimmed);
+      } else {
+        setPhone(trimmed.replace(/\D/g, '').slice(-10));
+      }
+      setQuickLoginError(
+        res.message || 'Not registered yet. Enter your shop details below.'
+      );
+      return;
+    }
+
+    setQuickLoginError(res.message || 'Unable to log in.');
+  };
 
   const handleShareLocation = () => {
     setLocationNote(null);
@@ -133,7 +177,86 @@ export function CheckoutPanel({
     );
   };
 
-  const handleSubmit = async (e: FormEvent) => {
+  const submitOrderForUser = async (user: WholesaleUser) => {
+    for (const item of summary.items) {
+      const available = config.products[item.productId]?.stock ?? 0;
+      if (item.quantity > available) {
+        setFormError(
+          `Only ${available} cups of ${item.name} remaining in stock. Please adjust quantity.`
+        );
+        return;
+      }
+    }
+
+    saveShopProfile({
+      shopName: user.shopName,
+      ownerName: user.ownerName,
+      phone: user.phone,
+      email: user.email || '',
+      veng: user.address,
+      locationUrl: user.locationUrl || '',
+    });
+
+    const now = Date.now();
+    const orderId = generateOrderId();
+    const newOrder: DairyOrder = {
+      orderId,
+      userId: user.id,
+      customerName: user.shopName,
+      ...(user.ownerName ? { ownerName: user.ownerName } : {}),
+      phone: user.phone,
+      deliveryAddress: user.address,
+      ...(user.locationUrl ? { locationUrl: user.locationUrl } : {}),
+      paymentMode: 'COD',
+      items: summary.items,
+      totalCups: summary.totalCups,
+      subtotalRegular: summary.subtotalRegular,
+      bulkSavings: summary.bulkSavings,
+      totalAmount: summary.totalAmount,
+      status: 'pending',
+      cashCollected: false,
+      createdAt: new Date(now).toISOString(),
+      createdAtMs: now,
+    };
+
+    const res = await placeOrderInFirestore(newOrder);
+    if (!res.cloudSaved && res.error) {
+      setSyncWarning(
+        'Saved locally on this device; Firestore cloud sync returned a permission or network notice.'
+      );
+    }
+
+    recordLocalOrderId(orderId);
+    onOrderActivity(user.phone);
+
+    setPlacedOrder(newOrder);
+    setConfirmCancel(false);
+    onResetCart();
+  };
+
+  const handleLoggedInOrderSubmit = async () => {
+    if (!customerUser) return;
+    setFormError(null);
+    setSyncWarning(null);
+
+    if (!config.isStoreOpen) {
+      setFormError(
+        'Store is currently closed. Please check back when dispatch opens.'
+      );
+      return;
+    }
+
+    if (summary.items.length === 0) {
+      setFormError('Add at least 1 cup from the wholesale catalog above.');
+      return;
+    }
+
+    setSubmitting(true);
+    await submitOrderForUser(customerUser);
+    setSubmitting(false);
+  };
+
+  const handleGuestRegisterAndSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setSyncWarning(null);
@@ -170,49 +293,24 @@ export function CheckoutPanel({
 
     setSubmitting(true);
 
-    saveShopProfile({
+    // Save customer to Admin Portal (wholesaleUsers) & log them in automatically
+    const authRes = await authenticateWholesaleUser({
       shopName: cleanShop,
       ownerName: cleanOwner,
       phone: cleanPhone,
       email: email.trim(),
-      veng: cleanAddress,
+      address: cleanAddress,
       locationUrl: locationUrl.trim(),
     });
 
-    const now = Date.now();
-    const orderId = generateOrderId();
-    const newOrder: DairyOrder = {
-      orderId,
-      customerName: cleanShop,
-      ...(cleanOwner ? { ownerName: cleanOwner } : {}),
-      phone: cleanPhone,
-      deliveryAddress: cleanAddress,
-      ...(locationUrl.trim() ? { locationUrl: locationUrl.trim() } : {}),
-      paymentMode: 'COD',
-      items: summary.items,
-      totalCups: summary.totalCups,
-      subtotalRegular: summary.subtotalRegular,
-      bulkSavings: summary.bulkSavings,
-      totalAmount: summary.totalAmount,
-      status: 'pending',
-      cashCollected: false,
-      createdAt: new Date(now).toISOString(),
-      createdAtMs: now,
-    };
-
-    const res = await placeOrderInFirestore(newOrder);
-    if (!res.cloudSaved && res.error) {
-      setSyncWarning(
-        'Saved locally on this device; Firestore cloud sync returned a permission or network notice.'
-      );
+    if (!authRes.ok || !authRes.user) {
+      setFormError(authRes.message || 'Unable to register customer account.');
+      setSubmitting(false);
+      return;
     }
 
-    recordLocalOrderId(orderId);
-    onOrderActivity(cleanPhone);
-
-    setPlacedOrder(newOrder);
-    setConfirmCancel(false);
-    onResetCart();
+    onCustomerLoggedIn(authRes.user);
+    await submitOrderForUser(authRes.user);
     setSubmitting(false);
   };
 
@@ -501,191 +599,299 @@ export function CheckoutPanel({
           )}
         </div>
 
-        {/* Right: Shopkeeper Delivery Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="lg:col-span-7 bg-white rounded-2xl border border-[#D5E0EC] p-6 space-y-5"
-        >
-          <div className="pb-4 border-b border-[#EAF0F6]">
-            <h2 className="text-xl font-bold text-[#132B45]">
-              Shopkeeper Checkout
-            </h2>
-            <p className="mt-1 text-xs text-[#4E657E]">
-              Enter your shop details to confirm your wholesale dispatch.
-            </p>
-          </div>
+        {/* Right: Logged-In Direct Checkout OR First-Time Login & Registration */}
+        {customerUser ? (
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-[#D5E0EC] p-6 space-y-5">
+            <div className="pb-4 border-b border-[#EAF0F6] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <UserCheck className="w-5 h-5 text-[#166534] shrink-0" />
+                <div>
+                  <h2 className="text-xl font-bold text-[#132B45]">
+                    Ready to Order
+                  </h2>
+                  <p className="text-xs text-[#4E657E]">
+                    Signed in as{' '}
+                    <span className="font-semibold text-[#132B45]">
+                      {customerUser.shopName}
+                    </span>{' '}
+                    ({customerUser.phone} · {customerUser.address})
+                  </p>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="customer-name"
-                className="block text-xs font-semibold text-[#132B45] mb-1.5"
-              >
-                Shop Name (Dawr Hming)
-              </label>
-              <input
-                id="customer-name"
-                type="text"
-                required
-                value={shopName}
-                onChange={(e) => setShopName(e.target.value)}
-                placeholder="e.g. Liana General Store"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="owner-name"
-                className="block text-xs font-semibold text-[#132B45] mb-1.5"
-              >
-                Owner Name (A Neitu Hming)
-              </label>
-              <input
-                id="owner-name"
-                type="text"
-                value={ownerName}
-                onChange={(e) => setOwnerName(e.target.value)}
-                placeholder="Shop owner name"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="customer-phone"
-                className="block text-xs font-semibold text-[#132B45] mb-1.5"
-              >
-                Mobile Number
-              </label>
-              <input
-                id="customer-phone"
-                type="tel"
-                inputMode="tel"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="10-digit mobile number"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="customer-email"
-                className="block text-xs font-semibold text-[#132B45] mb-1.5"
-              >
-                Email (Optional)
-              </label>
-              <input
-                id="customer-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="shop@example.com"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="delivery-address"
-              className="block text-xs font-semibold text-[#132B45] mb-1.5"
-            >
-              Veng / Delivery Address (Awmna Veng)
-            </label>
-            <textarea
-              id="delivery-address"
-              rows={2}
-              required
-              value={deliveryAddress}
-              onChange={(e) => setDeliveryAddress(e.target.value)}
-              placeholder="Veng, street, shop landmark"
-              className="w-full p-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-            />
-          </div>
-
-          {/* Optional Location Share */}
-          <div className="rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#132B45]">
-                Share Shop Location (Optional)
-              </span>
               <button
                 type="button"
-                disabled={locating}
-                onClick={handleShareLocation}
-                className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#1D4B7A] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                onClick={onCustomerLogout}
+                className="text-xs font-semibold text-[#1D4B7A] hover:underline cursor-pointer whitespace-nowrap"
               >
-                {locationUrl ? (
-                  <Check className="w-3.5 h-3.5 text-[#166534]" />
-                ) : (
-                  <MapPin className="w-3.5 h-3.5" />
-                )}
-                {locating ? 'Getting GPS...' : 'Share GPS Location'}
+                Switch Account
               </button>
             </div>
 
-            <input
-              type="text"
-              value={locationUrl}
-              onChange={(e) => setLocationUrl(e.target.value)}
-              placeholder="Optional: Google Maps link or GPS coordinates"
-              className="w-full min-h-[40px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
-            />
-
-            {locationNote && (
-              <p className="text-[11px] text-[#4E657E]">{locationNote}</p>
-            )}
-          </div>
-
-          {/* Pay on Delivery Notice */}
-          <div className="rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] p-4 flex items-start gap-3 text-sm text-[#132B45]">
-            <Banknote className="w-5 h-5 text-[#1D4B7A] shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold">Pay on Delivery</p>
-              <p className="mt-0.5 text-xs text-[#4E657E] tabular-nums">
-                Pay {formatINR(summary.totalAmount)} in cash or scan our delivery staff&apos;s UPI QR code when your cups arrive.
-              </p>
+            <div className="rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] p-4 flex items-start gap-3 text-sm text-[#132B45]">
+              <Banknote className="w-5 h-5 text-[#1D4B7A] shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Pay on Delivery</p>
+                <p className="mt-0.5 text-xs text-[#4E657E] tabular-nums">
+                  Pay {formatINR(summary.totalAmount)} in cash or scan our delivery staff&apos;s UPI QR code when your cups arrive.
+                </p>
+              </div>
             </div>
-          </div>
 
-          {formError && (
-            <p
-              role="alert"
-              className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3.5 py-2.5"
-            >
-              {formError}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={
-              submitting || !config.isStoreOpen || summary.items.length === 0
-            }
-            className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] disabled:bg-[#D5E0EC] disabled:text-[#4E657E] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
-          >
-            {!config.isStoreOpen ? (
-              'Store Currently Closed'
-            ) : submitting ? (
-              'Placing Wholesale Order...'
-            ) : (
-              <>
-                <span>
-                  Place Wholesale Order{' '}
-                  {summary.totalAmount > 0
-                    ? `(${formatINR(summary.totalAmount)})`
-                    : ''}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </>
+            {formError && (
+              <p
+                role="alert"
+                className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3.5 py-2.5"
+              >
+                {formError}
+              </p>
             )}
-          </button>
-        </form>
+
+            <button
+              type="button"
+              onClick={handleLoggedInOrderSubmit}
+              disabled={
+                submitting || !config.isStoreOpen || summary.items.length === 0
+              }
+              className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] disabled:bg-[#D5E0EC] disabled:text-[#4E657E] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              {!config.isStoreOpen ? (
+                'Store Currently Closed'
+              ) : submitting ? (
+                'Placing Wholesale Order...'
+              ) : (
+                <>
+                  <span>
+                    Place Wholesale Order{' '}
+                    {summary.totalAmount > 0
+                      ? `(${formatINR(summary.totalAmount)})`
+                      : ''}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-[#D5E0EC] p-6 space-y-6">
+            {/* Fast Phone/Email Login for Returning Shopkeepers */}
+            <form
+              onSubmit={handleQuickLogin}
+              className="rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] p-4 space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <LogIn className="w-4 h-4 text-[#1D4B7A]" />
+                <p className="text-xs font-bold text-[#132B45]">
+                  Already a Customer? Login with Phone or Email
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  required
+                  value={quickIdentifier}
+                  onChange={(e) => setQuickIdentifier(e.target.value)}
+                  placeholder="Enter 10-digit phone or email"
+                  className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-[#D5E0EC] bg-white text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                />
+                <button
+                  type="submit"
+                  disabled={quickLoggingIn}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  {quickLoggingIn ? 'Logging in...' : 'Login'}
+                </button>
+              </div>
+              {quickLoginError && (
+                <p className="text-xs text-[#991B1B] font-medium">
+                  {quickLoginError}
+                </p>
+              )}
+            </form>
+
+            {/* First-time Shop Registration & Order Form */}
+            <form onSubmit={handleGuestRegisterAndSubmit} className="space-y-4">
+              <div className="pb-3 border-b border-[#EAF0F6]">
+                <h2 className="text-lg font-bold text-[#132B45]">
+                  First-Time Shop Details (Saved for Next Time)
+                </h2>
+                <p className="mt-0.5 text-xs text-[#4E657E]">
+                  Once registered &amp; logged in, this form will not appear again.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="customer-name"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Shop Name (Dawr Hming)
+                  </label>
+                  <input
+                    id="customer-name"
+                    type="text"
+                    required
+                    value={shopName}
+                    onChange={(e) => setShopName(e.target.value)}
+                    placeholder="e.g. Liana General Store"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="owner-name"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Owner Name (A Neitu Hming)
+                  </label>
+                  <input
+                    id="owner-name"
+                    type="text"
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    placeholder="Shop owner name"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="customer-phone"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Mobile Number
+                  </label>
+                  <input
+                    id="customer-phone"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="customer-email"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Email (Optional)
+                  </label>
+                  <input
+                    id="customer-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="shop@example.com"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="delivery-address"
+                  className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                >
+                  Veng / Delivery Address (Awmna Veng)
+                </label>
+                <textarea
+                  id="delivery-address"
+                  rows={2}
+                  required
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  placeholder="Veng, street, shop landmark"
+                  className="w-full p-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                />
+              </div>
+
+              {/* Optional Location Share */}
+              <div className="rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#132B45]">
+                    Share Shop Location (Optional)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={locating}
+                    onClick={handleShareLocation}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#1D4B7A] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {locationUrl ? (
+                      <Check className="w-3.5 h-3.5 text-[#166534]" />
+                    ) : (
+                      <MapPin className="w-3.5 h-3.5" />
+                    )}
+                    {locating ? 'Getting GPS...' : 'Share GPS Location'}
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={locationUrl}
+                  onChange={(e) => setLocationUrl(e.target.value)}
+                  placeholder="Optional: Google Maps link or GPS coordinates"
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                />
+
+                {locationNote && (
+                  <p className="text-[11px] text-[#4E657E]">{locationNote}</p>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] p-4 flex items-start gap-3 text-sm text-[#132B45]">
+                <Banknote className="w-5 h-5 text-[#1D4B7A] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Pay on Delivery</p>
+                  <p className="mt-0.5 text-xs text-[#4E657E] tabular-nums">
+                    Pay {formatINR(summary.totalAmount)} in cash or scan our delivery staff&apos;s UPI QR code when your cups arrive.
+                  </p>
+                </div>
+              </div>
+
+              {formError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3.5 py-2.5"
+                >
+                  {formError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={
+                  submitting || !config.isStoreOpen || summary.items.length === 0
+                }
+                className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] disabled:bg-[#D5E0EC] disabled:text-[#4E657E] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {!config.isStoreOpen ? (
+                  'Store Currently Closed'
+                ) : submitting ? (
+                  'Saving & Placing Order...'
+                ) : (
+                  <>
+                    <span>
+                      Save Shop &amp; Place Order{' '}
+                      {summary.totalAmount > 0
+                        ? `(${formatINR(summary.totalAmount)})`
+                        : ''}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     </section>
   );

@@ -3,9 +3,11 @@ import {
   ArrowDown,
   BellRing,
   ClipboardList,
+  LogIn,
   Shield,
   ShoppingBag,
   Store,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -15,13 +17,17 @@ import {
   ProductId,
   StoreConfig,
   TeamMember,
+  WholesaleUser,
 } from './types';
 import {
   loadCachedConfig,
   loadCachedOrders,
+  loadSavedCustomerUser,
   normalizeIdentifier,
+  saveCustomerUserSession,
   subscribeLiveOrders,
   subscribeStoreConfig,
+  subscribeWholesaleUsers,
 } from './lib/firebase';
 import {
   InAppNotification,
@@ -40,6 +46,7 @@ import {
   loadSavedShopPhone,
 } from './components/MyOrdersPanel';
 import { TeamLoginModal } from './components/TeamLoginModal';
+import { CustomerLoginModal } from './components/CustomerLoginModal';
 import { AdminPanel } from './components/AdminPanel';
 import { BrandLogo } from './components/BrandLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -69,8 +76,14 @@ export default function App() {
   const [quantities, setQuantities] =
     useState<Record<ProductId, number>>(EMPTY_QUANTITIES);
   const [heroImgError, setHeroImgError] = useState(false);
-  const [activeOrderPhone, setActiveOrderPhone] = useState(() =>
-    loadSavedShopPhone()
+  // Customer (Shopkeeper) session state (saved to Admin Portal)
+  const [customerUser, setCustomerUser] = useState<WholesaleUser | null>(() =>
+    loadSavedCustomerUser()
+  );
+  const [showCustomerLogin, setShowCustomerLogin] = useState(false);
+
+  const [activeOrderPhone, setActiveOrderPhone] = useState(
+    () => loadSavedCustomerUser()?.phone || loadSavedShopPhone()
   );
   const [storeTab, setStoreTab] = useState<StorefrontTab>('catalog');
 
@@ -92,6 +105,18 @@ export default function App() {
     Boolean(loadSavedTeamMember())
   );
   const [showTeamLogin, setShowTeamLogin] = useState(false);
+
+  const handleCustomerLoggedIn = (user: WholesaleUser) => {
+    saveCustomerUserSession(user);
+    setCustomerUser(user);
+    setActiveOrderPhone(user.phone);
+    setShowCustomerLogin(false);
+  };
+
+  const handleCustomerLogout = () => {
+    saveCustomerUserSession(null);
+    setCustomerUser(null);
+  };
 
   const teamMemberRef = useRef(teamMember);
   const activePhoneRef = useRef(activeOrderPhone);
@@ -164,6 +189,24 @@ export default function App() {
       () => {}
     );
     return () => unsubscribe();
+  }, []);
+
+  // Keep logged-in customer synced with Admin portal updates/blocks
+  useEffect(() => {
+    const unsub = subscribeWholesaleUsers((users) => {
+      setCustomerUser((current) => {
+        if (!current) return null;
+        const fresh = users.find((u) => u.id === current.id);
+        if (!fresh) return current;
+        if (fresh.status === 'blocked') {
+          saveCustomerUserSession(null);
+          return null;
+        }
+        saveCustomerUserSession(fresh);
+        return fresh;
+      });
+    });
+    return () => unsub();
   }, []);
 
   // Centralized real-time orders subscription + Push Notifications for Admin/Staff and Customers
@@ -467,6 +510,27 @@ export default function App() {
           {/* Zone 3: Quick action(s) */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
+
+            {customerUser ? (
+              <button
+                type="button"
+                onClick={() => setShowCustomerLogin(true)}
+                title="Signed-in Shopkeeper Account"
+                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[130px]"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-[#166534] shrink-0" />
+                <span className="truncate">{customerUser.shopName}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowCustomerLogin(true)}
+                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                <span>Login</span>
+              </button>
+            )}
 
             {/* Shown ONLY when Admin/Staff is already authenticated in this session */}
             {teamMember && (
@@ -772,6 +836,9 @@ export default function App() {
             <CheckoutPanel
               quantities={quantities}
               config={config}
+              customerUser={customerUser}
+              onCustomerLoggedIn={handleCustomerLoggedIn}
+              onCustomerLogout={handleCustomerLogout}
               onResetCart={() => setQuantities(EMPTY_QUANTITIES)}
               onUpdateQuantity={handleUpdateQuantity}
               onOrderActivity={(phone) => setActiveOrderPhone(phone)}
@@ -828,6 +895,17 @@ export default function App() {
             Checkout
           </button>
         </div>
+      )}
+
+      {/* Shopkeeper Customer Login Modal */}
+      {showCustomerLogin && (
+        <CustomerLoginModal
+          currentUser={customerUser}
+          initialIdentifier={customerUser?.phone || ''}
+          onClose={() => setShowCustomerLogin(false)}
+          onLoggedIn={handleCustomerLoggedIn}
+          onLogout={handleCustomerLogout}
+        />
       )}
 
       {/* Credential-Gated Admin / Staff Portal Modal */}
