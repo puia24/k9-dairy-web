@@ -27,6 +27,8 @@ import {
   saveAppSettings,
 } from './lib/appSettings';
 import {
+  ensureFirebaseAuth,
+  formatFirebaseError,
   loadCustomerHiddenOrderIds,
   loadSavedCustomerUser,
   normalizeIdentifier,
@@ -105,6 +107,7 @@ export default function App() {
   );
 
   // Centralized live orders & cloud sync status
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [orders, setOrders] = useState<DairyOrder[]>([]);
   const [ordersCloudSynced, setOrdersCloudSynced] = useState(false);
   const [configCloudSynced, setConfigCloudSynced] = useState(false);
@@ -216,7 +219,30 @@ export default function App() {
     applyAppSettingsToDom(appSettings);
   }, [appSettings]);
 
+  // Authenticate anonymously with Firebase Auth on app load before any Firestore reads/writes
   useEffect(() => {
+    let active = true;
+    ensureFirebaseAuth()
+      .then(() => {
+        if (!active) return;
+        setFirebaseAuthReady(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = formatFirebaseError(
+          err,
+          'Firebase anonymous authentication failed.'
+        );
+        setConfigSyncError(msg);
+        setOrdersSyncError(msg);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuthReady) return;
     const unsubscribe = subscribeStoreConfig(
       (liveConfig, synced) => {
         setConfig(liveConfig);
@@ -245,10 +271,11 @@ export default function App() {
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [firebaseAuthReady]);
 
   // Keep logged-in customer synced with Admin portal updates/blocks
   useEffect(() => {
+    if (!firebaseAuthReady) return;
     const unsub = subscribeWholesaleUsers((users) => {
       setCustomerUser((current) => {
         if (!current) return null;
@@ -263,10 +290,11 @@ export default function App() {
       });
     });
     return () => unsub();
-  }, []);
+  }, [firebaseAuthReady]);
 
   // Centralized real-time orders subscription + Push Notifications for Admin/Staff and Customers
   useEffect(() => {
+    if (!firebaseAuthReady) return;
     const unsubscribe = subscribeLiveOrders(
       (liveOrders, synced) => {
         setOrders(liveOrders);
@@ -388,7 +416,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [firebaseAuthReady]);
 
   // Support #admin / ?admin URL access and browser Back button (popstate)
   useEffect(() => {
