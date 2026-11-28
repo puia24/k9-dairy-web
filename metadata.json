@@ -1,0 +1,6 @@
+{
+  "name": "K9 Dairy Delights",
+  "description": "Wholesale online ordering portal for K9 Dairy Delights — fresh Sweet Dhoi, Plain Dhoi, and Rasmalai for shopkeepers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

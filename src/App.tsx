@@ -1,0 +1,445 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ShoppingBag } from 'lucide-react';
+import {
+  DEFAULT_STORE_CONFIG,
+  PRODUCT_ORDER,
+  ProductId,
+  StoreConfig,
+  TeamMember,
+} from './types';
+import { loadCachedConfig, subscribeStoreConfig } from './lib/firebase';
+import { computeOrderSummary, formatINR } from './lib/pricing';
+import { ProductCard } from './components/ProductCard';
+import { CheckoutPanel } from './components/CheckoutPanel';
+import { MyOrdersPanel } from './components/MyOrdersPanel';
+import { TeamLoginModal } from './components/TeamLoginModal';
+import { AdminPanel } from './components/AdminPanel';
+import { BrandLogo } from './components/BrandLogo';
+
+const HERO_IMAGE = '/src/assets/images/hero_dairy_banner_1795809800931.jpg';
+const TEAM_SESSION_KEY = 'k9_dairy_team_session';
+
+const EMPTY_QUANTITIES: Record<ProductId, number> = {
+  sweet_dhoi: 0,
+  plain_dhoi: 0,
+  rasmalai: 0,
+};
+
+function loadSavedTeamMember(): TeamMember | null {
+  try {
+    const raw = localStorage.getItem(TEAM_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as TeamMember) : null;
+  } catch {
+    return null;
+  }
+}
+
+export default function App() {
+  const [config, setConfig] = useState<StoreConfig>(() => loadCachedConfig());
+  const [quantities, setQuantities] =
+    useState<Record<ProductId, number>>(EMPTY_QUANTITIES);
+  const [heroImgError, setHeroImgError] = useState(false);
+  const [activeOrderPhone, setActiveOrderPhone] = useState('');
+
+  // Protected Admin/Staff state (opened by tapping header title 5 times)
+  const tapTimestampsRef = useRef<number[]>([]);
+  const [teamMember, setTeamMember] = useState<TeamMember | null>(() =>
+    loadSavedTeamMember()
+  );
+  const [showTeamLogin, setShowTeamLogin] = useState(false);
+
+  const handleTitleTap = () => {
+    const now = Date.now();
+    const recent = tapTimestampsRef.current.filter((ts) => now - ts < 2500);
+    recent.push(now);
+    tapTimestampsRef.current = recent;
+
+    if (recent.length >= 5) {
+      tapTimestampsRef.current = [];
+      setShowTeamLogin(true);
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeStoreConfig(
+      (liveConfig) => {
+        setConfig(liveConfig);
+      },
+      () => {}
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Support direct #admin or ?admin URL access for Admin/Staff login
+  useEffect(() => {
+    const checkAdminRoute = () => {
+      const params = new URLSearchParams(window.location.search);
+      if (
+        (window.location.hash === '#admin' || params.has('admin')) &&
+        !teamMember
+      ) {
+        setShowTeamLogin(true);
+      }
+    };
+    checkAdminRoute();
+    window.addEventListener('hashchange', checkAdminRoute);
+    return () => window.removeEventListener('hashchange', checkAdminRoute);
+  }, [teamMember]);
+
+  const handleTeamAuthenticated = (member: TeamMember) => {
+    try {
+      localStorage.setItem(TEAM_SESSION_KEY, JSON.stringify(member));
+    } catch {
+      // Ignore
+    }
+    setTeamMember(member);
+    setShowTeamLogin(false);
+  };
+
+  const handleExitAdmin = () => {
+    try {
+      localStorage.removeItem(TEAM_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
+    setTeamMember(null);
+    if (window.location.hash === '#admin') {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
+  if (teamMember) {
+    return (
+      <AdminPanel
+        currentMember={teamMember}
+        config={config}
+        onExit={handleExitAdmin}
+      />
+    );
+  }
+
+  const handleUpdateQuantity = (id: ProductId, nextQty: number) => {
+    setQuantities((prev) => ({
+      ...prev,
+      [id]: Math.max(0, nextQty),
+    }));
+  };
+
+  const summary = computeOrderSummary(quantities, config);
+
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const sweet =
+    config.products.sweet_dhoi || DEFAULT_STORE_CONFIG.products.sweet_dhoi;
+  const plain =
+    config.products.plain_dhoi || DEFAULT_STORE_CONFIG.products.plain_dhoi;
+  const rasmalai =
+    config.products.rasmalai || DEFAULT_STORE_CONFIG.products.rasmalai;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-[#132B45]">
+      {/* Sticky Top Bar Contract: 3 zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-[#D5E0EC]">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand logo + wordmark (5 quick taps opens Multi-Admin login) */}
+          <button
+            type="button"
+            onClick={handleTitleTap}
+            className="inline-flex items-center gap-2.5 font-display text-lg sm:text-xl font-bold tracking-tight text-[#132B45] whitespace-nowrap shrink-0 text-left select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4B7A]/40 rounded"
+          >
+            <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
+            <span>K9 Dairy Delights</span>
+          </button>
+
+          {/* Zone 2: Clean single-line text nav links */}
+          <nav
+            aria-label="Primary"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-[#4E657E]"
+          >
+            <a
+              href="#catalog"
+              className="hover:text-[#132B45] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Catalog
+            </a>
+            <a
+              href="#rates"
+              className="hover:text-[#132B45] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Wholesale Rates
+            </a>
+            <a
+              href="#checkout"
+              className="hover:text-[#132B45] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Checkout
+            </a>
+            <a
+              href="#my-orders"
+              className="hover:text-[#132B45] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              My Orders
+            </a>
+          </nav>
+
+          {/* Zone 3: Single primary action */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => scrollToSection('checkout')}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>
+                {summary.totalCups > 0
+                  ? `Order (${summary.totalCups}) · ${formatINR(summary.totalAmount)}`
+                  : 'Order Bag'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-24 lg:pb-16 space-y-12 sm:space-y-16">
+        {/* Store Closed Notice */}
+        {!config.isStoreOpen && (
+          <div
+            role="status"
+            className="rounded-2xl border border-[#D5E0EC] bg-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+          >
+            <div>
+              <p className="text-sm font-bold text-[#991B1B]">
+                Store Currently Closed
+              </p>
+              <p className="text-xs text-[#4E657E] mt-0.5">
+                New wholesale orders are paused right now. You can still check your existing orders or message us on WhatsApp.
+              </p>
+            </div>
+            <a
+              href={`https://wa.me/91${config.whatsappNumber
+                .replace(/\D/g, '')
+                .slice(-10)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-semibold text-[#1D4B7A] underline whitespace-nowrap shrink-0"
+            >
+              Message on WhatsApp
+            </a>
+          </div>
+        )}
+
+        {/* Storefront Hero */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-stretch">
+          <div className="lg:col-span-6 flex flex-col justify-center py-2">
+            <p className="text-xs sm:text-sm font-medium text-[#4E657E]">
+              Shopkeeper Wholesale Supply
+              <span aria-hidden="true" className="mx-2">
+                ·
+              </span>
+              <span
+                className={
+                  config.isStoreOpen ? 'text-[#166534]' : 'text-[#991B1B]'
+                }
+              >
+                {config.isStoreOpen ? 'Open for Orders' : 'Currently Closed'}
+              </span>
+            </p>
+
+            <h1 className="mt-3 text-[clamp(2rem,4vw,3.25rem)] leading-[1.1] font-bold text-[#132B45] text-balance">
+              Fresh Cultured Dhoi &amp; Rasmalai for Your Shop
+            </h1>
+
+            <p className="mt-4 text-base text-[#4E657E] leading-relaxed max-w-xl">
+              Order chilled wholesale cups directly from K9 Dairy Delights. Automatic bulk savings apply as soon as you add 20 or more cups of Sweet Dhoi or Plain Dhoi.
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => scrollToSection('catalog')}
+                className="min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>Select Wholesale Cups</span>
+                <ArrowDown className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => scrollToSection('my-orders')}
+                className="min-h-[48px] px-5 py-3 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-sm font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+              >
+                View My Orders
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-6">
+            <div className="aspect-[16/9] lg:aspect-auto lg:h-full min-h-[220px] rounded-2xl overflow-hidden border border-[#D5E0EC] bg-[#FAF5E9]">
+              {!heroImgError ? (
+                <img
+                  src={HERO_IMAGE}
+                  alt="K9 Dairy Delights artisanal Sweet Dhoi, Plain Dhoi, and Saffron Rasmalai"
+                  referrerPolicy="no-referrer"
+                  onError={() => setHeroImgError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#F6F9FC] to-[#F4E8CF] text-[#4E657E]">
+                  <BrandLogo className="w-16 h-16" />
+                  <span className="font-display text-lg font-bold text-[#132B45]">
+                    K9 Dairy Delights
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Full-Width Wholesale Rate Strip */}
+        <section
+          id="rates"
+          aria-label="Wholesale Pricing Tiers"
+          className="scroll-mt-20 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-[#FAF5E9] rounded-2xl border border-[#E5DAC1] p-5"
+        >
+          <div className="sm:pr-4 sm:border-r sm:border-[#E5DAC1]">
+            <p className="text-xs text-[#4E657E]">Sweet Dhoi Wholesale</p>
+            <p className="mt-1 text-lg font-bold text-[#132B45] tabular-nums">
+              {formatINR(sweet.price)}/{sweet.unit}
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[#1D4B7A] tabular-nums">
+              {formatINR(sweet.bulkPrice)}/{sweet.unit} for {sweet.bulkMinQty}+ cups
+            </p>
+          </div>
+
+          <div className="sm:px-4 sm:border-r sm:border-[#E5DAC1]">
+            <p className="text-xs text-[#4E657E]">Plain Dhoi Wholesale</p>
+            <p className="mt-1 text-lg font-bold text-[#132B45] tabular-nums">
+              {formatINR(plain.price)}/{plain.unit}
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[#1D4B7A] tabular-nums">
+              {formatINR(plain.bulkPrice)}/{plain.unit} for {plain.bulkMinQty}+ cups
+            </p>
+          </div>
+
+          <div className="sm:pl-4">
+            <p className="text-xs text-[#4E657E]">Rasmalai Wholesale</p>
+            <p className="mt-1 text-lg font-bold text-[#132B45] tabular-nums">
+              {formatINR(rasmalai.price)}/{rasmalai.unit}
+            </p>
+            <p className="mt-0.5 text-xs text-[#4E657E]">
+              Saffron &amp; pistachio rabri cup
+            </p>
+          </div>
+        </section>
+
+        {/* Wholesale Product Catalog */}
+        <section id="catalog" className="scroll-mt-20 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-[#132B45]">
+                Wholesale Catalog
+              </h2>
+              <p className="mt-1 text-sm text-[#4E657E]">
+                Enter cup counts or tap quick batch buttons to build your daily store stock.
+              </p>
+            </div>
+            {summary.bulkSavings > 0 && (
+              <p className="text-sm font-semibold text-[#166534] tabular-nums">
+                Bulk discount applied: saving {formatINR(summary.bulkSavings)}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {PRODUCT_ORDER.map((id) => {
+              const product = config.products[id];
+              return (
+                <ProductCard
+                  key={id}
+                  product={product}
+                  quantity={quantities[id] || 0}
+                  isStoreOpen={config.isStoreOpen}
+                  onChangeQuantity={(qty) => handleUpdateQuantity(id, qty)}
+                />
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Checkout & Order Confirmation */}
+        <CheckoutPanel
+          quantities={quantities}
+          config={config}
+          onResetCart={() => setQuantities(EMPTY_QUANTITIES)}
+          onUpdateQuantity={handleUpdateQuantity}
+          onOrderActivity={(phone) => setActiveOrderPhone(phone)}
+        />
+
+        {/* Shopkeeper Live Orders & Delivery Schedule Updates */}
+        <MyOrdersPanel config={config} activePhone={activeOrderPhone} />
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-[#D5E0EC] bg-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-[#4E657E]">
+          <div className="flex items-center gap-2">
+            <BrandLogo className="w-7 h-7 shrink-0" />
+            <p className="font-semibold text-[#132B45]">
+              K9 Dairy Delights · Wholesale Dairy Supply
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <a
+              href={`https://wa.me/91${config.whatsappNumber
+                .replace(/\D/g, '')
+                .slice(-10)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#1D4B7A] hover:underline font-semibold"
+            >
+              WhatsApp: {config.whatsappNumber}
+            </a>
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile Sticky Bottom Bag Bar */}
+      {summary.totalCups > 0 && (
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 px-4 bg-white/95 backdrop-blur-md border-t border-[#D5E0EC] flex items-center justify-between gap-3">
+          <div className="tabular-nums min-w-0">
+            <p className="text-sm font-bold text-[#132B45] truncate">
+              {summary.totalCups} {summary.totalCups === 1 ? 'cup' : 'cups'} ·{' '}
+              {formatINR(summary.totalAmount)}
+            </p>
+            {summary.bulkSavings > 0 && (
+              <p className="text-[11px] font-medium text-[#166534]">
+                Saving {formatINR(summary.bulkSavings)} on bulk tier
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => scrollToSection('checkout')}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            Checkout
+          </button>
+        </div>
+      )}
+
+      {/* Credential-Gated Admin / Staff Portal Modal */}
+      {showTeamLogin && (
+        <TeamLoginModal
+          onClose={() => setShowTeamLogin(false)}
+          onAuthenticated={handleTeamAuthenticated}
+        />
+      )}
+    </div>
+  );
+}

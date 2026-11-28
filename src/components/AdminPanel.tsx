@@ -1,0 +1,1202 @@
+import { FormEvent, useEffect, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  CheckCircle2,
+  ClipboardList,
+  Phone,
+  Settings,
+  Save,
+  Lock,
+  Shield,
+  CalendarClock,
+  MessageCircle,
+  XCircle,
+  Trash2,
+  LogOut,
+  MapPin,
+  QrCode,
+  Copy,
+  Check,
+} from 'lucide-react';
+import {
+  AdminRole,
+  DairyOrder,
+  PRODUCT_ORDER,
+  ProductId,
+  StoreConfig,
+  TeamMember,
+} from '../types';
+import {
+  cancelOrderInFirestore,
+  loadCachedOrders,
+  loadCachedTeamMembers,
+  markOrderCashCollected,
+  normalizeIdentifier,
+  removeTeamMember,
+  respondToOrderInFirestore,
+  saveStoreConfigToFirestore,
+  subscribeLiveOrders,
+  subscribeTeamMembers,
+  updateOrderStatusInFirestore,
+  upsertTeamMember,
+} from '../lib/firebase';
+import {
+  DELIVERY_TIME_SLOTS,
+  buildAdminScheduleWhatsAppUrl,
+  buildUpiPaymentUri,
+  formatINR,
+  formatShortDateTime,
+  getDeliveryDateOptions,
+} from '../lib/pricing';
+import { BrandLogo } from './BrandLogo';
+
+interface AdminPanelProps {
+  currentMember: TeamMember;
+  config: StoreConfig;
+  onExit: () => void;
+}
+
+type AdminTab = 'orders' | 'upi_qr' | 'team' | 'settings';
+type OrderFilter =
+  | 'all'
+  | 'pending'
+  | 'confirmed'
+  | 'cod_pending'
+  | 'cash_collected'
+  | 'cancelled';
+
+export function AdminPanel({
+  currentMember,
+  config,
+  onExit,
+}: AdminPanelProps) {
+  const role: AdminRole = currentMember.role;
+  const isOwner = role === 'owner';
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [filter, setFilter] = useState<OrderFilter>('all');
+
+  // Orders state
+  const [orders, setOrders] = useState<DairyOrder[]>(() => loadCachedOrders());
+  const [ordersCloudSynced, setOrdersCloudSynced] = useState(true);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(
+    null
+  );
+
+  // Staff Show UPI QR state
+  const [qrAmount, setQrAmount] = useState<string>('');
+  const [qrOrderContext, setQrOrderContext] = useState<DairyOrder | null>(null);
+  const [copiedUpi, setCopiedUpi] = useState(false);
+
+  // Per-order schedule selection state
+  const dateOptions = getDeliveryDateOptions();
+  const [selectedDates, setSelectedDates] = useState<Record<string, string>>({});
+  const [selectedTimes, setSelectedTimes] = useState<Record<string, string>>({});
+
+  // Team (Admins & Staff) state
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>(() =>
+    loadCachedTeamMembers()
+  );
+  const [memberName, setMemberName] = useState('');
+  const [memberIdentifier, setMemberIdentifier] = useState('');
+  const [memberRole, setMemberRole] = useState<AdminRole>('staff');
+  const [memberPin, setMemberPin] = useState('');
+  const [teamNotice, setTeamNotice] = useState<string | null>(null);
+
+  // Settings form state
+  const [draftConfig, setDraftConfig] = useState<StoreConfig>(config);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftConfig(config);
+  }, [config]);
+
+  useEffect(() => {
+    const unsubOrders = subscribeLiveOrders(
+      (liveOrders, synced) => {
+        setOrders(liveOrders);
+        setOrdersCloudSynced(synced);
+      },
+      () => setOrdersCloudSynced(false)
+    );
+    const unsubTeam = subscribeTeamMembers((list) => setTeamMembers(list));
+
+    return () => {
+      unsubOrders();
+      unsubTeam();
+    };
+  }, []);
+
+  const handleOpenOrderQr = (order: DairyOrder) => {
+    setQrOrderContext(order);
+    setQrAmount(String(order.totalAmount));
+    setActiveTab('upi_qr');
+  };
+
+  const handleCopyUpi = async () => {
+    try {
+      await navigator.clipboard.writeText(config.upiId);
+      setCopiedUpi(true);
+      setTimeout(() => setCopiedUpi(false), 2000);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleConfirmSchedule = async (order: DairyOrder) => {
+    const chosenDate =
+      selectedDates[order.orderId] ||
+      order.scheduledDeliveryDate ||
+      dateOptions[0]?.value ||
+      'Today';
+    const chosenTime =
+      selectedTimes[order.orderId] ||
+      order.scheduledDeliveryTime ||
+      DELIVERY_TIME_SLOTS[0];
+
+    setBusyOrderId(order.orderId);
+    await respondToOrderInFirestore(order.orderId, {
+      scheduledDeliveryDate: chosenDate,
+      scheduledDeliveryTime: chosenTime,
+      respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
+    });
+    setBusyOrderId(null);
+  };
+
+  const handleMarkCashCollected = async (order: DairyOrder) => {
+    setBusyOrderId(order.orderId);
+    await markOrderCashCollected(
+      order.orderId,
+      `${currentMember.name} (${isOwner ? 'Owner' : 'Staff'})`,
+      role
+    );
+    setBusyOrderId(null);
+    if (qrOrderContext?.orderId === order.orderId) {
+      setQrOrderContext(null);
+      setQrAmount('');
+    }
+  };
+
+  const handleMarkDelivered = async (orderId: string) => {
+    setBusyOrderId(orderId);
+    await updateOrderStatusInFirestore(orderId, 'delivered');
+    setBusyOrderId(null);
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    setBusyOrderId(orderId);
+    await cancelOrderInFirestore(
+      orderId,
+      `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`
+    );
+    setBusyOrderId(null);
+    setConfirmCancelOrderId(null);
+  };
+
+  const handleAddTeamMember = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    setTeamNotice(null);
+
+    const cleanId = normalizeIdentifier(memberIdentifier);
+    if (!cleanId || memberName.trim().length < 2 || memberPin.trim().length < 4) {
+      setTeamNotice('Enter Name, Phone/Email, and a 4–6 digit PIN.');
+      return;
+    }
+
+    const newMember: TeamMember = {
+      id: `tm-${Date.now()}`,
+      name: memberName.trim(),
+      identifier: memberIdentifier.trim(),
+      role: memberRole,
+      pin: memberPin.trim(),
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    await upsertTeamMember(newMember);
+    setMemberName('');
+    setMemberIdentifier('');
+    setMemberPin('');
+    setTeamNotice(
+      `Added ${newMember.name} as ${
+        newMember.role === 'owner' ? 'Admin (Owner)' : 'Staff (Delivery)'
+      }.`
+    );
+  };
+
+  const handleToggleTeamActive = async (member: TeamMember) => {
+    if (!isOwner) return;
+    const activeOwners = teamMembers.filter(
+      (m) => m.role === 'owner' && m.active
+    );
+    if (member.role === 'owner' && member.active && activeOwners.length <= 1) {
+      setTeamNotice('Keep at least 1 active Owner/Admin account.');
+      return;
+    }
+    await upsertTeamMember({ ...member, active: !member.active });
+  };
+
+  const handleDeleteTeamMember = async (member: TeamMember) => {
+    if (!isOwner) return;
+    const activeOwners = teamMembers.filter(
+      (m) => m.role === 'owner' && m.active
+    );
+    if (member.role === 'owner' && member.active && activeOwners.length <= 1) {
+      setTeamNotice('Cannot remove the last active Owner/Admin account.');
+      return;
+    }
+    await removeTeamMember(member.id);
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    setSavingSettings(true);
+    setSettingsFeedback(null);
+
+    const result = await saveStoreConfigToFirestore(draftConfig);
+    setSavingSettings(false);
+    setSettingsFeedback(
+      result.cloudSaved
+        ? 'Store settings synced to Firestore.'
+        : `Saved locally; Firestore sync notice: ${result.error}`
+    );
+  };
+
+  const updateProductField = (
+    id: ProductId,
+    field: 'price' | 'bulkPrice' | 'bulkMinQty' | 'stock',
+    rawValue: string
+  ) => {
+    const num = Math.max(0, Number(rawValue) || 0);
+    setDraftConfig((prev) => ({
+      ...prev,
+      products: {
+        ...prev.products,
+        [id]: {
+          ...prev.products[id],
+          [field]: num,
+        },
+      },
+    }));
+  };
+
+  const filteredOrders = orders.filter((o) => {
+    if (filter === 'pending') return o.status === 'pending';
+    if (filter === 'confirmed') return o.status === 'confirmed';
+    if (filter === 'cod_pending')
+      return !o.cashCollected && o.status !== 'cancelled';
+    if (filter === 'cash_collected') return o.cashCollected;
+    if (filter === 'cancelled') return o.status === 'cancelled';
+    return true;
+  });
+
+  const activeOrders = orders.filter((o) => o.status !== 'cancelled');
+  const totalRevenue = activeOrders.reduce(
+    (sum, o) => sum + (o.totalAmount || 0),
+    0
+  );
+  const pendingCollectionAmount = activeOrders
+    .filter((o) => !o.cashCollected)
+    .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+
+  const numericQrAmount = Math.max(0, Number(qrAmount) || 0);
+  const staffUpiQrUri = buildUpiPaymentUri(
+    config.upiId,
+    numericQrAmount,
+    qrOrderContext
+      ? `K9 Order #${qrOrderContext.orderId}`
+      : 'K9 Dairy Delights Wholesale',
+    config.upiName || 'K9 Dairy Delights'
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-[#132B45]">
+      {/* Operations Top Bar */}
+      <header className="sticky top-0 z-30 bg-white border-b border-[#D5E0EC]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo className="w-9 h-9 shrink-0" />
+            <div className="min-w-0">
+              <h1 className="font-display text-xl font-bold text-[#132B45] truncate">
+                K9 Dairy Operations
+              </h1>
+              <p className="text-xs text-[#4E657E] truncate">
+                {currentMember.name} ·{' '}
+                {isOwner ? 'Admin (Owner)' : 'Delivery Staff'} ·{' '}
+                {ordersCloudSynced ? 'Firestore live sync' : 'Offline cache'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center p-1 bg-[#EAF0F6] rounded-xl overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setActiveTab('orders')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'orders'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Orders ({orders.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('upi_qr')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'upi_qr'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                UPI QR
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('team')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'team'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Admins &amp; Staff
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'settings'
+                    ? 'bg-white text-[#132B45] shadow-sm'
+                    : 'text-[#4E657E] hover:text-[#132B45]'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                Settings
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onExit}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Exit Admin
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {/* TAB 1: LIVE ORDERS */}
+        {activeTab === 'orders' && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
+                <p className="text-xs text-[#4E657E]">Active Orders</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+                  {activeOrders.length}
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
+                <p className="text-xs text-[#4E657E]">Active Volume</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+                  {formatINR(totalRevenue)}
+                </p>
+              </div>
+              <div className="bg-[#FAF5E9] rounded-2xl border border-[#E5DAC1] p-4">
+                <p className="text-xs text-[#4E657E]">Collection Pending</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#1D4B7A] tabular-nums">
+                  {formatINR(pendingCollectionAmount)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl overflow-x-auto">
+              {(
+                [
+                  ['all', 'All'],
+                  ['pending', 'Pending'],
+                  ['confirmed', 'Confirmed'],
+                  ['cod_pending', 'Payment Pending'],
+                  ['cash_collected', 'Paid / Collected'],
+                  ['cancelled', 'Cancelled'],
+                ] as [OrderFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    filter === key
+                      ? 'bg-white text-[#132B45] shadow-sm'
+                      : 'text-[#4E657E] hover:text-[#132B45]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-10 text-center">
+                <p className="text-sm font-medium text-[#132B45]">
+                  No orders in this filter
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredOrders.map((order) => {
+                  const currentDateVal =
+                    selectedDates[order.orderId] ||
+                    order.scheduledDeliveryDate ||
+                    dateOptions[0]?.value ||
+                    'Today';
+                  const currentTimeVal =
+                    selectedTimes[order.orderId] ||
+                    order.scheduledDeliveryTime ||
+                    DELIVERY_TIME_SLOTS[0];
+                  const isCancelled = order.status === 'cancelled';
+
+                  return (
+                    <article
+                      key={order.orderId}
+                      className="bg-white rounded-2xl border border-[#D5E0EC] p-4 sm:p-5 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#4E657E] tabular-nums">
+                            <span className="font-mono font-semibold text-[#132B45]">
+                              #{order.orderId}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatShortDateTime(order.createdAt)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`font-semibold capitalize ${
+                                isCancelled
+                                  ? 'text-[#991B1B]'
+                                  : order.status === 'delivered'
+                                  ? 'text-[#166534]'
+                                  : 'text-[#1D4B7A]'
+                              }`}
+                            >
+                              {order.status}
+                            </span>
+                          </div>
+                          <h3 className="mt-1 text-base font-bold text-[#132B45]">
+                            {order.customerName}
+                          </h3>
+                        </div>
+
+                        <div className="text-right tabular-nums">
+                          <p className="text-lg font-bold text-[#132B45]">
+                            {formatINR(order.totalAmount)}
+                          </p>
+                          <p className="text-xs text-[#4E657E]">
+                            {order.totalCups} cups
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-[#4E657E] flex flex-wrap items-center gap-x-4 gap-y-1">
+                        {order.ownerName && <span>Owner: {order.ownerName}</span>}
+                        <a
+                          href={`tel:${order.phone}`}
+                          className="inline-flex items-center gap-1 font-mono text-[#132B45] hover:underline"
+                        >
+                          <Phone className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                          {order.phone}
+                        </a>
+                        <span>Veng: {order.deliveryAddress}</span>
+                        {order.locationUrl && (
+                          <a
+                            href={order.locationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-[#1D4B7A] underline"
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                            View Map Location
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-[#EAF0F6] text-xs text-[#132B45] space-y-1 tabular-nums">
+                        {order.items.map((item) => (
+                          <div key={item.productId} className="flex justify-between">
+                            <span>
+                              {item.name} × {item.quantity} ({formatINR(item.unitPrice)}/cup)
+                            </span>
+                            <span className="font-medium">
+                              {formatINR(item.lineTotal)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {!isCancelled && order.status !== 'delivered' && (
+                        <div className="rounded-xl bg-[#F6F9FC] border border-[#D5E0EC] p-3.5 space-y-3">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#132B45]">
+                            <CalendarClock className="w-4 h-4 text-[#1D4B7A]" />
+                            <span>
+                              Respond with Delivery Date &amp; Time Slot
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <select
+                              aria-label="Select delivery date"
+                              value={currentDateVal}
+                              onChange={(e) =>
+                                setSelectedDates((prev) => ({
+                                  ...prev,
+                                  [order.orderId]: e.target.value,
+                                }))
+                              }
+                              className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs font-medium text-[#132B45]"
+                            >
+                              {dateOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label="Select delivery time slot"
+                              value={currentTimeVal}
+                              onChange={(e) =>
+                                setSelectedTimes((prev) => ({
+                                  ...prev,
+                                  [order.orderId]: e.target.value,
+                                }))
+                              }
+                              className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs font-medium text-[#132B45]"
+                            >
+                              {DELIVERY_TIME_SLOTS.map((slot) => (
+                                <option key={slot} value={slot}>
+                                  {slot}
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              disabled={busyOrderId === order.orderId}
+                              onClick={() => handleConfirmSchedule(order)}
+                              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {busyOrderId === order.orderId
+                                ? 'Saving...'
+                                : order.scheduledDeliveryDate
+                                ? 'Update Delivery Slot'
+                                : 'Confirm Delivery Slot'}
+                            </button>
+                          </div>
+
+                          {order.scheduledDeliveryDate && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                              <span className="text-[#166534] font-medium">
+                                Confirmed for {order.scheduledDeliveryDate} ·{' '}
+                                {order.scheduledDeliveryTime}
+                              </span>
+                              <a
+                                href={buildAdminScheduleWhatsAppUrl(order)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-[#166534] underline"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                Notify on WhatsApp
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="pt-3 border-t border-[#EAF0F6] flex flex-wrap items-center justify-between gap-3">
+                        {isCancelled ? (
+                          <span className="text-xs font-medium text-[#991B1B]">
+                            Cancelled by {order.cancelledBy || 'Admin'} ·{' '}
+                            {formatShortDateTime(order.cancelledAt)}
+                          </span>
+                        ) : order.cashCollected ? (
+                          <div className="text-xs font-medium text-[#166534] flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>
+                              Collected by {order.cashCollectedBy} ·{' '}
+                              {formatShortDateTime(order.cashCollectedAt)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-medium text-[#1D4B7A]">
+                            Payment Pending (Cash or Staff UPI QR)
+                          </span>
+                        )}
+
+                        {!isCancelled && (
+                          <div className="flex flex-wrap items-center gap-2 ml-auto">
+                            {!order.cashCollected && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenOrderQr(order)}
+                                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                >
+                                  <QrCode className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                                  Show UPI QR
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={busyOrderId === order.orderId}
+                                  onClick={() => handleMarkCashCollected(order)}
+                                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  Mark Cash Collected
+                                </button>
+                              </>
+                            )}
+
+                            {order.cashCollected &&
+                              order.status !== 'delivered' && (
+                                <button
+                                  type="button"
+                                  disabled={busyOrderId === order.orderId}
+                                  onClick={() => handleMarkDelivered(order.orderId)}
+                                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  Mark Delivered
+                                </button>
+                              )}
+
+                            {order.status !== 'delivered' &&
+                              (confirmCancelOrderId === order.orderId ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCancelOrder(order.orderId)
+                                    }
+                                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Confirm Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelOrderId(null)}
+                                    className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmCancelOrderId(order.orderId)
+                                  }
+                                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#991B1B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Cancel Order
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: STAFF UPI QR CODE SHOWCASE */}
+        {activeTab === 'upi_qr' && (
+          <div className="max-w-md mx-auto">
+            <div className="bg-white rounded-3xl border border-[#D5E0EC] p-6 sm:p-8 text-center space-y-5">
+              <div>
+                <BrandLogo className="w-12 h-12 mx-auto mb-2" />
+                <p className="text-xs font-semibold text-[#1D4B7A]">
+                  Scan to Pay on Delivery
+                </p>
+                <h2 className="mt-1 font-display text-2xl font-bold text-[#132B45]">
+                  {config.upiName || 'K9 Dairy Delights'}
+                </h2>
+                <div className="mt-2 inline-flex items-center gap-2">
+                  <span className="font-mono text-sm font-semibold text-[#132B45] select-all">
+                    {config.upiId}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyUpi}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedUpi ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#166534]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {qrOrderContext && (
+                <div className="rounded-xl bg-[#FAF5E9] border border-[#E5DAC1] px-4 py-3 text-xs text-left space-y-1">
+                  <div className="flex justify-between font-semibold text-[#132B45]">
+                    <span>Order #{qrOrderContext.orderId}</span>
+                    <span className="tabular-nums">
+                      {formatINR(qrOrderContext.totalAmount)}
+                    </span>
+                  </div>
+                  <p className="text-[#4E657E]">
+                    {qrOrderContext.customerName} · {qrOrderContext.totalCups} cups
+                  </p>
+                </div>
+              )}
+
+              {/* Large Scannable QR Code */}
+              <div className="inline-block p-4 bg-white rounded-2xl border-2 border-[#1D4B7A]/20">
+                <QRCodeSVG
+                  value={staffUpiQrUri}
+                  size={220}
+                  level="M"
+                  bgColor="#FFFFFF"
+                  fgColor="#132B45"
+                />
+              </div>
+
+              {numericQrAmount > 0 && (
+                <p className="text-xl font-bold text-[#132B45] tabular-nums">
+                  Amount: {formatINR(numericQrAmount)}
+                </p>
+              )}
+
+              <div className="text-left space-y-2">
+                <label
+                  htmlFor="staff-qr-amount"
+                  className="block text-xs font-semibold text-[#132B45]"
+                >
+                  Optional Amount (₹) for QR
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="staff-qr-amount"
+                    type="number"
+                    min={0}
+                    value={qrAmount}
+                    onChange={(e) => {
+                      setQrAmount(e.target.value);
+                      if (qrOrderContext) setQrOrderContext(null);
+                    }}
+                    placeholder="Leave blank for any amount"
+                    className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35 focus:border-[#1D4B7A]"
+                  />
+                  {qrAmount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrAmount('');
+                        setQrOrderContext(null);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#4E657E] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {qrOrderContext && !qrOrderContext.cashCollected && (
+                <button
+                  type="button"
+                  disabled={busyOrderId === qrOrderContext.orderId}
+                  onClick={() => handleMarkCashCollected(qrOrderContext)}
+                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {busyOrderId === qrOrderContext.orderId
+                    ? 'Updating...'
+                    : `Confirm Payment Received (${formatINR(
+                        qrOrderContext.totalAmount
+                      )})`}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: ADMINS & STAFF MANAGEMENT */}
+        {activeTab === 'team' && (
+          <div className="space-y-6 max-w-4xl mx-auto">
+            {!isOwner ? (
+              <div className="rounded-2xl border border-[#D5E0EC] bg-white p-4 flex items-center gap-3 text-xs text-[#4E657E]">
+                <Lock className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                <span>
+                  Only an Admin (Owner) can add, modify, or remove Admins and Delivery Staff.
+                </span>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleAddTeamMember}
+                className="bg-white rounded-2xl border border-[#D5E0EC] p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-[#1D4B7A]" />
+                  <h2 className="text-base font-bold text-[#132B45]">
+                    Add Admin or Delivery Staff
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={memberName}
+                    onChange={(e) => setMemberName(e.target.value)}
+                    placeholder="Full Name"
+                    className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={memberIdentifier}
+                    onChange={(e) => setMemberIdentifier(e.target.value)}
+                    placeholder="Phone or Email"
+                    className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45]"
+                  />
+                  <select
+                    aria-label="Select team role"
+                    value={memberRole}
+                    onChange={(e) => setMemberRole(e.target.value as AdminRole)}
+                    className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-medium text-[#132B45]"
+                  >
+                    <option value="staff">Staff (Delivery)</option>
+                    <option value="owner">Admin (Owner)</option>
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    minLength={4}
+                    maxLength={6}
+                    value={memberPin}
+                    onChange={(e) =>
+                      setMemberPin(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="PIN (4–6 digits)"
+                    className="min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono text-[#132B45]"
+                  />
+                </div>
+
+                {teamNotice && (
+                  <p className="text-xs font-medium text-[#166534]">
+                    {teamNotice}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Add Team Member
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-3">
+              <h3 className="text-base font-bold text-[#132B45]">
+                Registered Admins &amp; Staff ({teamMembers.length})
+              </h3>
+
+              {teamMembers.map((member) => (
+                <div
+                  key={member.id}
+                  className="bg-white rounded-2xl border border-[#D5E0EC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-[#132B45]">
+                        {member.name}
+                      </span>
+                      <span aria-hidden="true" className="text-[#4E657E]">
+                        ·
+                      </span>
+                      <span className="text-xs font-semibold text-[#1D4B7A]">
+                        {member.role === 'owner'
+                          ? 'Admin (Owner)'
+                          : 'Staff (Delivery)'}
+                      </span>
+                      <span aria-hidden="true" className="text-[#4E657E]">
+                        ·
+                      </span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          member.active ? 'text-[#166534]' : 'text-[#991B1B]'
+                        }`}
+                      >
+                        {member.active ? 'Active' : 'Disabled'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#4E657E] font-mono mt-0.5">
+                      Login: {member.identifier} · PIN: {member.pin}
+                    </p>
+                  </div>
+
+                  {isOwner && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTeamActive(member)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                      >
+                        {member.active ? 'Disable' : 'Enable'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTeamMember(member)}
+                        aria-label={`Remove ${member.name}`}
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#D5E0EC] text-[#4E657E] hover:text-[#991B1B] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: STORE SETTINGS */}
+        {activeTab === 'settings' && (
+          <form
+            onSubmit={handleSaveSettings}
+            className="space-y-6 max-w-3xl mx-auto"
+          >
+            {!isOwner && (
+              <div className="rounded-2xl border border-[#D5E0EC] bg-white p-4 flex items-center gap-3 text-xs text-[#4E657E]">
+                <Lock className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                <span>
+                  Staff can inspect prices and stock. Only an Admin (Owner) can modify store settings.
+                </span>
+              </div>
+            )}
+
+            <div className="bg-white rounded-2xl border border-[#D5E0EC] p-5 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-[#132B45]">
+                  Store Open Status
+                </h3>
+                <p className="text-xs text-[#4E657E] mt-0.5">
+                  {draftConfig.isStoreOpen
+                    ? 'Shopkeepers can place new wholesale orders.'
+                    : 'Store is closed. Ordering is paused.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={!isOwner}
+                onClick={() =>
+                  setDraftConfig((prev) => ({
+                    ...prev,
+                    isStoreOpen: !prev.isStoreOpen,
+                  }))
+                }
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                  draftConfig.isStoreOpen
+                    ? 'bg-[#166534] text-white'
+                    : 'bg-[#991B1B] text-white'
+                }`}
+              >
+                {draftConfig.isStoreOpen ? 'Store Open' : 'Store Closed'}
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-base font-bold text-[#132B45]">
+                Wholesale Prices &amp; Stock
+              </h3>
+
+              {PRODUCT_ORDER.map((id) => {
+                const p = draftConfig.products[id];
+                return (
+                  <div
+                    key={id}
+                    className="bg-white rounded-2xl border border-[#D5E0EC] p-4 sm:p-5 space-y-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#132B45]">{p.name}</span>
+                      <span className="text-xs text-[#4E657E]">
+                        Unit: {p.unit}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-xs text-[#4E657E] mb-1">
+                          Base Price (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          disabled={!isOwner}
+                          value={p.price}
+                          onChange={(e) =>
+                            updateProductField(id, 'price', e.target.value)
+                          }
+                          className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs text-[#4E657E] mb-1">
+                          Bulk Price (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          disabled={!isOwner}
+                          value={p.bulkPrice}
+                          onChange={(e) =>
+                            updateProductField(id, 'bulkPrice', e.target.value)
+                          }
+                          className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs text-[#4E657E] mb-1">
+                          Bulk Min Cups
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          disabled={!isOwner}
+                          value={p.bulkMinQty}
+                          onChange={(e) =>
+                            updateProductField(id, 'bulkMinQty', e.target.value)
+                          }
+                          className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs text-[#4E657E] mb-1">
+                          Stock (cups)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={!isOwner}
+                          value={p.stock}
+                          onChange={(e) =>
+                            updateProductField(id, 'stock', e.target.value)
+                          }
+                          className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono tabular-nums text-[#132B45] disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#D5E0EC] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#132B45] mb-1.5">
+                  UPI Display Name
+                </label>
+                <input
+                  type="text"
+                  disabled={!isOwner}
+                  value={draftConfig.upiName}
+                  onChange={(e) =>
+                    setDraftConfig((prev) => ({
+                      ...prev,
+                      upiName: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#132B45] mb-1.5">
+                  Merchant UPI ID
+                </label>
+                <input
+                  type="text"
+                  disabled={!isOwner}
+                  value={draftConfig.upiId}
+                  onChange={(e) =>
+                    setDraftConfig((prev) => ({
+                      ...prev,
+                      upiId: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono text-[#132B45] disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#132B45] mb-1.5">
+                  Order WhatsApp Number
+                </label>
+                <input
+                  type="text"
+                  disabled={!isOwner}
+                  value={draftConfig.whatsappNumber}
+                  onChange={(e) =>
+                    setDraftConfig((prev) => ({
+                      ...prev,
+                      whatsappNumber: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-mono text-[#132B45] disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            {settingsFeedback && (
+              <p className="text-xs font-medium text-[#166534] bg-white border border-[#D5E0EC] rounded-xl px-4 py-3">
+                {settingsFeedback}
+              </p>
+            )}
+
+            {isOwner && (
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-4 h-4" />
+                {savingSettings
+                  ? 'Saving Settings...'
+                  : 'Save Settings to Firestore'}
+              </button>
+            )}
+          </form>
+        )}
+      </main>
+    </div>
+  );
+}
