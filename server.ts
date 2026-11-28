@@ -333,10 +333,9 @@ function startFirestorePushListeners() {
     (snap) => {
       const currentMap = new Map<string, ServerOrderSnapshot>();
       for (const d of snap.docs) {
-        const order = normalizeOrder(
-          d.data() as Record<string, unknown>,
-          d.id
-        );
+        const raw = d.data() as Record<string, unknown>;
+        if (raw.deleted === true) continue;
+        const order = normalizeOrder(raw, d.id);
         currentMap.set(order.orderId, order);
       }
 
@@ -489,13 +488,30 @@ async function startServer() {
       }
 
       if (body?.type === 'order_update' && body.orderId) {
-        const snap = await getDoc(doc(db, 'orders', body.orderId));
-        if (snap.exists()) {
-          const order = normalizeOrder(
-            snap.data() as Record<string, unknown>,
-            snap.id
-          );
+        if (body.order) {
+          const order = normalizeOrder(body.order, body.orderId);
           await notifyCustomerOrderUpdate(order);
+        } else {
+          const snap = await getDoc(doc(db, 'orders', body.orderId));
+          if (snap.exists()) {
+            const order = normalizeOrder(
+              snap.data() as Record<string, unknown>,
+              snap.id
+            );
+            await notifyCustomerOrderUpdate(order);
+          } else {
+            const salesSnap = await getDoc(doc(db, 'salesRecords', body.orderId));
+            if (salesSnap.exists()) {
+              const order = normalizeOrder(
+                {
+                  ...(salesSnap.data() as Record<string, unknown>),
+                  status: 'delivered',
+                },
+                salesSnap.id
+              );
+              await notifyCustomerOrderUpdate(order);
+            }
+          }
         }
         res.json({ ok: true });
         return;

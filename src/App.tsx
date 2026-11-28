@@ -17,6 +17,7 @@ import {
   DairyOrder,
   PRODUCT_ORDER,
   ProductId,
+  SalesRecord,
   StoreConfig,
   TeamMember,
   WholesaleUser,
@@ -27,11 +28,13 @@ import {
   saveAppSettings,
 } from './lib/appSettings';
 import {
+  autoCleanupFinishedOrders,
   loadCustomerHiddenOrderIds,
   loadSavedCustomerUser,
   normalizeIdentifier,
   saveCustomerUserSession,
   subscribeLiveOrders,
+  subscribeSalesRecords,
   subscribeStoreConfig,
   subscribeWholesaleUsers,
 } from './lib/firebase';
@@ -109,8 +112,9 @@ export default function App() {
     () => loadAppSettings().defaultTab
   );
 
-  // Centralized live orders & cloud sync status
+  // Centralized live orders, weekly sales records & cloud sync status
   const [orders, setOrders] = useState<DairyOrder[]>([]);
+  const [salesRecords, setSalesRecords] = useState<SalesRecord[]>([]);
   const [ordersCloudSynced, setOrdersCloudSynced] = useState(false);
   const [configCloudSynced, setConfigCloudSynced] = useState(false);
   const [ordersSyncError, setOrdersSyncError] = useState<string | null>(null);
@@ -159,6 +163,9 @@ export default function App() {
   const storeTabRef = useRef(storeTab);
   const initializedOrdersRef = useRef(false);
   const prevOrdersMapRef = useRef<Map<string, DairyOrder>>(new Map());
+  const cleaningOrderIdsRef = useRef<Set<string>>(new Set());
+  const initializedSalesRef = useRef(false);
+  const prevSalesIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     teamMemberRef.current = teamMember;
@@ -437,6 +444,19 @@ export default function App() {
         }
 
         prevOrdersMapRef.current = nextMap;
+
+        // Auto-clean any leftover cancelled or delivered orders from active collection
+        const toCleanup = liveOrders.filter(
+          (o) =>
+            (o.status === 'cancelled' || o.status === 'delivered') &&
+            !cleaningOrderIdsRef.current.has(o.orderId)
+        );
+        if (toCleanup.length > 0) {
+          for (const o of toCleanup) {
+            cleaningOrderIdsRef.current.add(o.orderId);
+          }
+          autoCleanupFinishedOrders(toCleanup).catch(() => {});
+        }
       },
       (errMessage) => {
         setOrdersCloudSynced(false);
@@ -444,6 +464,55 @@ export default function App() {
       }
     );
 
+    return () => unsubscribe();
+  }, []);
+
+  // Subscribe to archived delivered sales records (Weekly Sales + Customer Delivery Memos)
+  useEffect(() => {
+    const unsubscribe = subscribeSalesRecords(
+      (records) => {
+        setSalesRecords(records);
+
+        const nextIds = new Set(records.map((r) => r.orderId));
+        if (!initializedSalesRef.current) {
+          prevSalesIdsRef.current = nextIds;
+          initializedSalesRef.current = true;
+          return;
+        }
+
+        const savedIds = loadSavedOrderIds();
+        const customerNormPhone = normalizeIdentifier(
+          activePhoneRef.current || loadSavedShopPhone()
+        );
+
+        for (const rec of records) {
+          if (prevSalesIdsRef.current.has(rec.orderId)) continue;
+          const isMine =
+            savedIds.includes(rec.orderId) ||
+            (customerNormPhone.length >= 10 &&
+              normalizeIdentifier(rec.phone) === customerNormPhone);
+          if (!isMine) continue;
+
+          const title = `Order Delivered · #${rec.orderId}`;
+          const body = `Your order (${rec.totalCups} cups) has been delivered. Download your delivery memo in My Orders.`;
+          setInAppAlert({
+            id: `cust-deliv-${rec.orderId}-${Date.now()}`,
+            title,
+            body,
+            target: 'my_orders',
+            createdAt: Date.now(),
+          });
+          if (storeTabRef.current !== 'my_orders') {
+            setUnreadCustomerUpdates((c) => c + 1);
+          }
+          triggerHapticVibration();
+          break;
+        }
+
+        prevSalesIdsRef.current = nextIds;
+      },
+      () => {}
+    );
     return () => unsubscribe();
   }, []);
 
@@ -515,6 +584,7 @@ export default function App() {
           currentMember={teamMember}
           config={config}
           orders={orders}
+          salesRecords={salesRecords}
           ordersCloudSynced={ordersCloudSynced}
           configCloudSynced={configCloudSynced}
           syncError={ordersSyncError || configSyncError}
@@ -566,22 +636,42 @@ export default function App() {
     }
   };
 
-  // Count customer's tracked orders for My Orders tab badge
+  // Count customer's tracked orders + delivered memos for My Orders tab badge
   const savedIds = loadSavedOrderIds();
   const hiddenCustomerSet = new Set(loadCustomerHiddenOrderIds());
   const normPhone = normalizeIdentifier(activeOrderPhone);
   const normCustPhone = customerUser?.phone
     ? normalizeIdentifier(customerUser.phone)
     : '';
-  const myOrdersCount = orders.filter((o) => {
-    if (hiddenCustomerSet.has(o.orderId)) return false;
-    if (savedIds.includes(o.orderId)) return true;
-    if (customerUser && o.userId && o.userId === customerUser.id) return true;
-    if (normCustPhone.length >= 10 && normalizeIdentifier(o.phone) === normCustPhone) {
+  const matchesCustomerEntry = (entry: {
+    orderId: string;
+    userId?: string;
+    phone: string;
+  }) => {
+    if (hiddenCustomerSet.has(entry.orderId)) return false;
+    if (savedIds.includes(entry.orderId)) return true;
+    if (customerUser && entry.userId && entry.userId === customerUser.id)
+      return true;
+    if (
+      normCustPhone.length >= 10 &&
+      normalizeIdentifier(entry.phone) === normCustPhone
+    ) {
       return true;
     }
-    return normPhone.length >= 10 && normalizeIdentifier(o.phone) === normPhone;
-  }).length;
+    return normPhone.length >= 10 && normalizeIdentifier(entry.phone) === normPhone;
+  };
+  const customerOrderIdSet = new Set<string>();
+  for (const o of orders) {
+    if (o.status !== 'cancelled' && matchesCustomerEntry(o)) {
+      customerOrderIdSet.add(o.orderId);
+    }
+  }
+  for (const r of salesRecords) {
+    if (matchesCustomerEntry(r)) {
+      customerOrderIdSet.add(r.orderId);
+    }
+  }
+  const myOrdersCount = customerOrderIdSet.size;
 
   const sweet =
     config.products.sweet_dhoi || DEFAULT_STORE_CONFIG.products.sweet_dhoi;
@@ -819,6 +909,7 @@ export default function App() {
             activePhone={activeOrderPhone}
             customerUser={customerUser}
             orders={orders}
+            salesRecords={salesRecords}
             pushPermission={pushPermission}
             onEnablePush={handleEnablePush}
             onBackToCatalog={() => openStoreTab('catalog')}

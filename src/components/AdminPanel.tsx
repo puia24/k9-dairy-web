@@ -25,6 +25,9 @@ import {
   Check,
   Palette,
   SlidersHorizontal,
+  BarChart3,
+  Download,
+  FileText,
 } from 'lucide-react';
 import {
   AdminRole,
@@ -32,11 +35,20 @@ import {
   DairyOrder,
   PRODUCT_ORDER,
   ProductId,
+  SalesRecord,
   StoreConfig,
   TeamMember,
   WholesaleUser,
 } from '../types';
 import { APP_THEMES } from '../lib/appSettings';
+import { downloadDeliveryMemo } from '../lib/memo';
+import {
+  downloadSalesCsv,
+  getCurrentWeekKey,
+  getLastWeekKey,
+  groupSalesByWeek,
+  summarizeSalesRecords,
+} from '../lib/sales';
 import {
   cancelOrderInFirestore,
   deleteOrderFromFirestore,
@@ -73,6 +85,7 @@ interface AdminPanelProps {
   currentMember: TeamMember;
   config: StoreConfig;
   orders: DairyOrder[];
+  salesRecords: SalesRecord[];
   ordersCloudSynced: boolean;
   configCloudSynced: boolean;
   syncError: string | null;
@@ -85,7 +98,14 @@ interface AdminPanelProps {
   onLogout: () => void;
 }
 
-type AdminTab = 'orders' | 'stock' | 'customers' | 'upi_qr' | 'team' | 'settings';
+type AdminTab =
+  | 'orders'
+  | 'sales'
+  | 'stock'
+  | 'customers'
+  | 'upi_qr'
+  | 'team'
+  | 'settings';
 type OrderFilter =
   | 'all'
   | 'pending'
@@ -98,6 +118,7 @@ export function AdminPanel({
   currentMember,
   config,
   orders,
+  salesRecords,
   ordersCloudSynced,
   configCloudSynced,
   syncError,
@@ -114,6 +135,12 @@ export function AdminPanel({
 
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
   const [filter, setFilter] = useState<OrderFilter>('all');
+  const [selectedWeekKey, setSelectedWeekKey] = useState<string>(() =>
+    getCurrentWeekKey()
+  );
+  const [downloadingMemoId, setDownloadingMemoId] = useState<string | null>(
+    null
+  );
 
   // Order action state
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
@@ -224,11 +251,15 @@ export function AdminPanel({
     setBusyOrderId(order.orderId);
     setOrderActionError(null);
     try {
-      const res = await respondToOrderInFirestore(order.orderId, {
-        scheduledDeliveryDate: chosenDate,
-        scheduledDeliveryTime: chosenTime,
-        respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
-      });
+      const res = await respondToOrderInFirestore(
+        order.orderId,
+        {
+          scheduledDeliveryDate: chosenDate,
+          scheduledDeliveryTime: chosenTime,
+          respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
+        },
+        order.docId
+      );
       if (!res.cloudSaved && res.error) {
         setOrderActionError(res.error);
       }
@@ -244,7 +275,8 @@ export function AdminPanel({
       const res = await markOrderCashCollected(
         order.orderId,
         `${currentMember.name} (${isOwner ? 'Owner' : 'Staff'})`,
-        role
+        role,
+        order
       );
       if (!res.cloudSaved && res.error) {
         setOrderActionError(res.error);
@@ -259,11 +291,15 @@ export function AdminPanel({
     }
   };
 
-  const handleMarkDelivered = async (orderId: string) => {
-    setBusyOrderId(orderId);
+  const handleMarkDelivered = async (order: DairyOrder) => {
+    setBusyOrderId(order.orderId);
     setOrderActionError(null);
     try {
-      const res = await updateOrderStatusInFirestore(orderId, 'delivered');
+      const res = await updateOrderStatusInFirestore(
+        order.orderId,
+        'delivered',
+        order
+      );
       if (!res.cloudSaved && res.error) {
         setOrderActionError(res.error);
       }
@@ -272,13 +308,14 @@ export function AdminPanel({
     }
   };
 
-  const handleCancelOrder = async (orderId: string) => {
-    setBusyOrderId(orderId);
+  const handleCancelOrder = async (order: DairyOrder) => {
+    setBusyOrderId(order.orderId);
     setOrderActionError(null);
     try {
       const res = await cancelOrderInFirestore(
-        orderId,
-        `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`
+        order.orderId,
+        `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
+        order.docId
       );
       if (!res.cloudSaved && res.error) {
         setOrderActionError(res.error);
@@ -289,16 +326,16 @@ export function AdminPanel({
     }
   };
 
-  const handleDeleteOrder = async (orderId: string) => {
-    setBusyOrderId(orderId);
+  const handleDeleteOrder = async (order: DairyOrder) => {
+    setBusyOrderId(order.orderId);
     setOrderActionError(null);
     try {
-      const res = await deleteOrderFromFirestore(orderId);
+      const res = await deleteOrderFromFirestore(order.orderId, order.docId);
       if (!res.cloudDeleted && res.error) {
         setOrderActionError(res.error);
         return;
       }
-      if (qrOrderContext?.orderId === orderId) {
+      if (qrOrderContext?.orderId === order.orderId) {
         setQrOrderContext(null);
         setQrAmount('');
       }
@@ -570,7 +607,7 @@ export function AdminPanel({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl w-full">
+          <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl w-full">
             <button
               type="button"
               onClick={() => setActiveTab('orders')}
@@ -582,6 +619,19 @@ export function AdminPanel({
             >
               <ClipboardList className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Orders ({orders.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('sales')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'sales'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Sales ({salesRecords.length})</span>
             </button>
 
             <button
@@ -1013,7 +1063,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 disabled={busyOrderId === order.orderId}
-                                onClick={() => handleMarkDelivered(order.orderId)}
+                                onClick={() => handleMarkDelivered(order)}
                                 className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] disabled:bg-[#E2E8F0] disabled:text-[#475569] text-[#132B45] text-xs font-semibold cursor-pointer whitespace-nowrap"
                               >
                                 {busyOrderId === order.orderId
@@ -1029,9 +1079,7 @@ export function AdminPanel({
                                 <button
                                   type="button"
                                   disabled={busyOrderId === order.orderId}
-                                  onClick={() =>
-                                    handleCancelOrder(order.orderId)
-                                  }
+                                  onClick={() => handleCancelOrder(order)}
                                   className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                                 >
                                   {busyOrderId === order.orderId
@@ -1065,7 +1113,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 disabled={busyOrderId === order.orderId}
-                                onClick={() => handleDeleteOrder(order.orderId)}
+                                onClick={() => handleDeleteOrder(order)}
                                 className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                               >
                                 {busyOrderId === order.orderId
@@ -1103,6 +1151,281 @@ export function AdminPanel({
             )}
           </div>
         )}
+
+        {/* TAB: WEEKLY SALES RECORD */}
+        {activeTab === 'sales' && (() => {
+          const weekBuckets = groupSalesByWeek(salesRecords);
+          const currentWeekKey = getCurrentWeekKey();
+          const lastWeekKey = getLastWeekKey();
+          const isAllTime = selectedWeekKey === 'ALL';
+          const selectedBucket = isAllTime
+            ? null
+            : weekBuckets.find((b) => b.weekKey === selectedWeekKey) ||
+              weekBuckets[0];
+          const scopedRecords = isAllTime
+            ? salesRecords
+            : selectedBucket?.records || [];
+          const summary = summarizeSalesRecords(
+            scopedRecords,
+            isAllTime ? undefined : selectedBucket?.weekKey
+          );
+
+          return (
+            <div className="space-y-5 max-w-5xl mx-auto">
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[#132B45]">
+                    Weekly Sales Record
+                  </h2>
+                  <p className="text-xs text-[#4E657E] mt-0.5">
+                    Delivered orders are automatically archived here when removed from active orders.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWeekKey(currentWeekKey)}
+                    className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                      selectedWeekKey === currentWeekKey
+                        ? 'border-[#1D4B7A] bg-[#1D4B7A] text-white'
+                        : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#132B45]'
+                    }`}
+                  >
+                    This Week
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWeekKey(lastWeekKey)}
+                    className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                      selectedWeekKey === lastWeekKey
+                        ? 'border-[#1D4B7A] bg-[#1D4B7A] text-white'
+                        : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#132B45]'
+                    }`}
+                  >
+                    Last Week
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWeekKey('ALL')}
+                    className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                      isAllTime
+                        ? 'border-[#1D4B7A] bg-[#1D4B7A] text-white'
+                        : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#132B45]'
+                    }`}
+                  >
+                    All Time
+                  </button>
+
+                  <select
+                    aria-label="Select sales week"
+                    value={selectedWeekKey}
+                    onChange={(e) => setSelectedWeekKey(e.target.value)}
+                    className="min-h-[36px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45]"
+                  >
+                    {weekBuckets.map((b) => (
+                      <option key={b.weekKey} value={b.weekKey}>
+                        {b.label} ({b.records.length})
+                      </option>
+                    ))}
+                    <option value="ALL">
+                      All Time ({salesRecords.length})
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {/* KPI Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
+                  <p className="text-xs text-[#4E657E]">Total Sales</p>
+                  <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+                    {formatINR(summary.totalRevenue)}
+                  </p>
+                </div>
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
+                  <p className="text-xs text-[#4E657E]">Delivered Orders</p>
+                  <p className="mt-1 text-xl sm:text-2xl font-bold text-[#166534] tabular-nums">
+                    {summary.totalOrders}
+                  </p>
+                </div>
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
+                  <p className="text-xs text-[#4E657E]">Total Cups Sold</p>
+                  <p className="mt-1 text-xl sm:text-2xl font-bold text-[#1D4B7A] tabular-nums">
+                    {summary.totalCups}
+                  </p>
+                </div>
+                <div className="bg-[#FAF5E9] rounded-2xl border border-[#E5DAC1] p-4">
+                  <p className="text-xs text-[#4E657E]">Bulk Savings Given</p>
+                  <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+                    {formatINR(summary.totalBulkSavings)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Product & Daily Breakdown */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4 sm:p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-[#132B45]">
+                    Product Sales Breakdown
+                  </h3>
+                  <div className="space-y-2.5 tabular-nums">
+                    {summary.productBreakdown.map((p) => (
+                      <div
+                        key={p.productId}
+                        className="flex items-center justify-between text-xs sm:text-sm py-2 border-b border-[#EAF0F6] last:border-b-0"
+                      >
+                        <div>
+                          <p className="font-semibold text-[#132B45]">
+                            {p.name}
+                          </p>
+                          <p className="text-xs text-[#4E657E]">
+                            {p.cups} cups sold
+                          </p>
+                        </div>
+                        <p className="font-bold text-[#132B45]">
+                          {formatINR(p.revenue)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {!isAllTime && (
+                  <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4 sm:p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-[#132B45]">
+                      Daily Breakdown (Mon – Sun)
+                    </h3>
+                    <div className="space-y-1.5 tabular-nums">
+                      {summary.dailyBreakdown.map((d) => (
+                        <div
+                          key={d.dayLabel}
+                          className="flex items-center justify-between text-xs py-1.5 border-b border-[#EAF0F6] last:border-b-0"
+                        >
+                          <span className="font-semibold text-[#132B45] w-24">
+                            {d.dayLabel}, {d.dateLabel}
+                          </span>
+                          <span className="text-[#4E657E]">
+                            {d.ordersCount} orders · {d.cups} cups
+                          </span>
+                          <span className="font-bold text-[#132B45] text-right min-w-[72px]">
+                            {formatINR(d.revenue)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Delivered Records & CSV Export */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#132B45]">
+                    Delivered Receipts ({scopedRecords.length})
+                  </h3>
+
+                  {scopedRecords.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadSalesCsv(
+                          scopedRecords,
+                          isAllTime
+                            ? 'All-Time'
+                            : selectedBucket?.weekKey || 'Week'
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#1D4B7A] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export CSV
+                    </button>
+                  )}
+                </div>
+
+                {scopedRecords.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-[#D5E0EC] p-8 text-center text-sm text-[#4E657E]">
+                    No delivered sales recorded in this period yet.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {scopedRecords.map((rec) => (
+                      <article
+                        key={rec.orderId}
+                        className="bg-white rounded-2xl border border-[#D5E0EC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#4E657E] tabular-nums">
+                            <span className="font-mono font-semibold text-[#132B45]">
+                              #{rec.orderId}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {formatShortDateTime(
+                                rec.deliveredAt || rec.createdAt
+                              )}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-[#166534]">
+                              {rec.paymentMode}
+                            </span>
+                          </div>
+
+                          <p className="font-bold text-sm text-[#132B45]">
+                            {rec.customerName}{' '}
+                            <span className="font-normal text-xs text-[#4E657E]">
+                              ({rec.deliveryAddress} · {rec.phone})
+                            </span>
+                          </p>
+
+                          <p className="text-xs text-[#4E657E]">
+                            {rec.items
+                              .map((i) => `${i.name} × ${i.quantity}`)
+                              .join(' · ')}
+                            {rec.cashCollectedBy
+                              ? ` · Collected by ${rec.cashCollectedBy}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 tabular-nums">
+                          <div className="text-left sm:text-right">
+                            <p className="text-base font-bold text-[#132B45]">
+                              {formatINR(rec.totalAmount)}
+                            </p>
+                            <p className="text-xs text-[#4E657E]">
+                              {rec.totalCups} cups
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={downloadingMemoId === rec.orderId}
+                            onClick={async () => {
+                              setDownloadingMemoId(rec.orderId);
+                              try {
+                                await downloadDeliveryMemo(rec);
+                              } finally {
+                                setDownloadingMemoId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                            {downloadingMemoId === rec.orderId
+                              ? 'Memo...'
+                              : 'Memo'}
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* TAB 2: STAFF UPI QR CODE SHOWCASE */}
         {activeTab === 'upi_qr' && (

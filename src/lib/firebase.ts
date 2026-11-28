@@ -10,12 +10,15 @@ import {
   onSnapshot,
   getDoc,
   getDocs,
+  query,
+  where,
 } from 'firebase/firestore';
 import {
   AuthSession,
   DEFAULT_STORE_CONFIG,
   DairyOrder,
   PRODUCT_ORDER,
+  SalesRecord,
   StoreConfig,
   TeamMember,
   WholesaleUser,
@@ -616,7 +619,7 @@ function sortOrdersDesc(orders: DairyOrder[]): DairyOrder[] {
 function triggerServerPushNotify(
   payload:
     | { type: 'new_order'; order: DairyOrder }
-    | { type: 'order_update'; orderId: string }
+    | { type: 'order_update'; orderId: string; order?: DairyOrder }
 ) {
   if (typeof fetch !== 'function') return;
   fetch('/api/push/notify', {
@@ -720,6 +723,8 @@ function normalizeFirestoreOrder(
 
   return {
     ...(raw as unknown as DairyOrder),
+    docId,
+    deleted: Boolean(raw.deleted),
     orderId,
     customerName: String(raw.customerName || 'Wholesale Shop'),
     phone: String(raw.phone || ''),
@@ -738,6 +743,210 @@ function normalizeFirestoreOrder(
   };
 }
 
+export function buildSalesRecordFromOrder(
+  order: DairyOrder,
+  overrides?: Partial<SalesRecord>
+): SalesRecord {
+  const deliveredIso =
+    overrides?.deliveredAt ||
+    order.cashCollectedAt ||
+    new Date().toISOString();
+  const parsedDelivered = parseTimestampMs(deliveredIso, Date.now());
+  const deliveredAtMs = overrides?.deliveredAtMs ?? parsedDelivered.ms;
+
+  const record: SalesRecord = {
+    orderId: order.orderId,
+    ...(order.userId ? { userId: order.userId } : {}),
+    customerName: order.customerName,
+    ...(order.ownerName ? { ownerName: order.ownerName } : {}),
+    phone: order.phone,
+    deliveryAddress: order.deliveryAddress,
+    paymentMode: order.paymentMode,
+    items: order.items,
+    totalCups: order.totalCups,
+    subtotalRegular: order.subtotalRegular,
+    bulkSavings: order.bulkSavings,
+    totalAmount: order.totalAmount,
+    cashCollected: overrides?.cashCollected ?? order.cashCollected,
+    ...(overrides?.cashCollectedBy || order.cashCollectedBy
+      ? { cashCollectedBy: overrides?.cashCollectedBy || order.cashCollectedBy }
+      : {}),
+    ...(order.scheduledDeliveryDate
+      ? { scheduledDeliveryDate: order.scheduledDeliveryDate }
+      : {}),
+    ...(order.scheduledDeliveryTime
+      ? { scheduledDeliveryTime: order.scheduledDeliveryTime }
+      : {}),
+    createdAt: order.createdAt,
+    createdAtMs: order.createdAtMs,
+    deliveredAt: overrides?.deliveredAt || parsedDelivered.iso,
+    deliveredAtMs,
+  };
+  return record;
+}
+
+function normalizeSalesRecord(
+  raw: Record<string, unknown>,
+  docId: string
+): SalesRecord {
+  const normalizedOrder = normalizeFirestoreOrder(raw, docId);
+  const deliveredMsInput =
+    typeof raw.deliveredAtMs === 'number' ? raw.deliveredAtMs : undefined;
+  const parsedDelivered = parseTimestampMs(
+    raw.deliveredAt ?? raw.cashCollectedAt ?? deliveredMsInput,
+    deliveredMsInput ?? normalizedOrder.createdAtMs
+  );
+  return buildSalesRecordFromOrder(normalizedOrder, {
+    deliveredAt: parsedDelivered.iso,
+    deliveredAtMs: deliveredMsInput ?? parsedDelivered.ms,
+  });
+}
+
+export function subscribeSalesRecords(
+  onUpdate: (records: SalesRecord[]) => void,
+  onError?: (errMessage: string) => void
+): () => void {
+  const colRef = collection(db, 'salesRecords');
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      const records = snapshot.docs
+        .map((d) =>
+          normalizeSalesRecord(d.data() as Record<string, unknown>, d.id)
+        )
+        .sort(
+          (a, b) =>
+            (b.deliveredAtMs || b.createdAtMs || 0) -
+            (a.deliveredAtMs || a.createdAtMs || 0)
+        );
+      onUpdate(records);
+    },
+    (error) => {
+      if (onError) onError(formatFirebaseError(error));
+    }
+  );
+}
+
+export async function archiveOrderToSalesRecord(
+  order: DairyOrder,
+  overrides?: Partial<SalesRecord>
+): Promise<SalesRecord> {
+  const record = buildSalesRecordFromOrder(order, overrides);
+  await withTimeout(
+    setDoc(doc(db, 'salesRecords', record.orderId), record, { merge: true })
+  );
+  return record;
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  const maybe = err as { code?: string; message?: string };
+  const code = String(maybe.code || '').toLowerCase();
+  const msg = String(maybe.message || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
+async function resolveOrderDocRef(
+  orderId: string,
+  docId?: string
+): Promise<{
+  ref: ReturnType<typeof doc>;
+  existingOrder: DairyOrder | null;
+}> {
+  const primaryId = (docId || orderId).trim();
+  const primaryRef = doc(db, 'orders', primaryId);
+  const primarySnap = await withTimeout(getDoc(primaryRef));
+  if (primarySnap.exists()) {
+    return {
+      ref: primaryRef,
+      existingOrder: normalizeFirestoreOrder(
+        primarySnap.data() as Record<string, unknown>,
+        primarySnap.id
+      ),
+    };
+  }
+
+  if (primaryId !== orderId) {
+    const orderIdRef = doc(db, 'orders', orderId);
+    const orderIdSnap = await withTimeout(getDoc(orderIdRef));
+    if (orderIdSnap.exists()) {
+      return {
+        ref: orderIdRef,
+        existingOrder: normalizeFirestoreOrder(
+          orderIdSnap.data() as Record<string, unknown>,
+          orderIdSnap.id
+        ),
+      };
+    }
+  }
+
+  // Fallback for legacy docs whose Firestore document ID differs from orderId field
+  const matchedSnap = await withTimeout(
+    getDocs(query(collection(db, 'orders'), where('orderId', '==', orderId)))
+  );
+  if (!matchedSnap.empty) {
+    const d = matchedSnap.docs[0];
+    return {
+      ref: d.ref,
+      existingOrder: normalizeFirestoreOrder(
+        d.data() as Record<string, unknown>,
+        d.id
+      ),
+    };
+  }
+
+  return { ref: primaryRef, existingOrder: null };
+}
+
+async function removeOrderDocWithFallback(
+  orderRef: ReturnType<typeof doc>,
+  extraFields?: Record<string, unknown>
+): Promise<{ removed: boolean; error?: string }> {
+  try {
+    await withTimeout(deleteDoc(orderRef));
+    return { removed: true };
+  } catch (deleteErr) {
+    if (isPermissionDeniedError(deleteErr)) {
+      try {
+        await withTimeout(
+          updateDoc(orderRef, {
+            deleted: true,
+            deletedAt: new Date().toISOString(),
+            ...extraFields,
+          })
+        );
+        return { removed: true };
+      } catch (updateErr) {
+        if (isPermissionDeniedError(updateErr)) {
+          return {
+            removed: false,
+            error:
+              'Firestore permission denied when deleting order. In Firebase Console (k9-dairy-live) -> Firestore -> Rules, allow write/delete (allow read, write: if true;).',
+          };
+        }
+        return {
+          removed: false,
+          error: formatFirebaseError(
+            updateErr,
+            'Unable to delete order from Firestore.'
+          ),
+        };
+      }
+    }
+    return {
+      removed: false,
+      error: formatFirebaseError(
+        deleteErr,
+        'Unable to delete order from Firestore.'
+      ),
+    };
+  }
+}
+
 export function subscribeLiveOrders(
   onUpdate: (orders: DairyOrder[], syncedFromCloud: boolean) => void,
   onError?: (errMessage: string) => void
@@ -746,9 +955,11 @@ export function subscribeLiveOrders(
   return onSnapshot(
     colRef,
     (snapshot) => {
-      const cloudOrders = snapshot.docs.map((d) =>
-        normalizeFirestoreOrder(d.data() as Record<string, unknown>, d.id)
-      );
+      const cloudOrders = snapshot.docs
+        .map((d) =>
+          normalizeFirestoreOrder(d.data() as Record<string, unknown>, d.id)
+        )
+        .filter((order) => !order.deleted);
       onUpdate(sortOrdersDesc(cloudOrders), true);
     },
     (error) => {
@@ -763,12 +974,17 @@ export async function respondToOrderInFirestore(
     scheduledDeliveryDate: string;
     scheduledDeliveryTime: string;
     respondedBy: string;
-  }
+  },
+  docId?: string
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
+    const { ref: orderRef, existingOrder } = await resolveOrderDocRef(
+      orderId,
+      docId
+    );
     await withTimeout(
-      updateDoc(doc(db, 'orders', orderId), {
+      updateDoc(orderRef, {
         status: 'confirmed',
         scheduledDeliveryDate: payload.scheduledDeliveryDate,
         scheduledDeliveryTime: payload.scheduledDeliveryTime,
@@ -776,7 +992,20 @@ export async function respondToOrderInFirestore(
         respondedAt: now,
       })
     );
-    triggerServerPushNotify({ type: 'order_update', orderId });
+    triggerServerPushNotify({
+      type: 'order_update',
+      orderId,
+      order: existingOrder
+        ? {
+            ...existingOrder,
+            status: 'confirmed',
+            scheduledDeliveryDate: payload.scheduledDeliveryDate,
+            scheduledDeliveryTime: payload.scheduledDeliveryTime,
+            respondedBy: payload.respondedBy,
+            respondedAt: now,
+          }
+        : undefined,
+    });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -788,30 +1017,57 @@ export async function respondToOrderInFirestore(
 
 export async function cancelOrderInFirestore(
   orderId: string,
-  cancelledBy: string
+  cancelledBy: string,
+  docId?: string
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
-    const orderRef = doc(db, 'orders', orderId);
-    const snap = await withTimeout(getDoc(orderRef));
-    const prevOrder = snap.exists()
-      ? normalizeFirestoreOrder(snap.data() as Record<string, unknown>, snap.id)
-      : null;
+    const { ref: orderRef, existingOrder: prevOrder } =
+      await resolveOrderDocRef(orderId, docId);
     const shouldRestoreStock =
       prevOrder &&
       (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
 
-    await withTimeout(
-      updateDoc(orderRef, {
-        status: 'cancelled',
-        cancelledBy,
-        cancelledAt: now,
-      })
-    );
     if (shouldRestoreStock && prevOrder) {
       adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
     }
-    triggerServerPushNotify({ type: 'order_update', orderId });
+
+    const cancelledOrder: DairyOrder | undefined = prevOrder
+      ? {
+          ...prevOrder,
+          status: 'cancelled',
+          cancelledBy,
+          cancelledAt: now,
+        }
+      : undefined;
+
+    triggerServerPushNotify({
+      type: 'order_update',
+      orderId,
+      order: cancelledOrder,
+    });
+
+    // Auto-delete cancelled orders immediately from active orders
+    const removal = await removeOrderDocWithFallback(orderRef, {
+      status: 'cancelled',
+      cancelledBy,
+      cancelledAt: now,
+    });
+    if (!removal.removed) {
+      // Fallback: at least mark cancelled if delete/soft-delete wasn't allowed
+      await withTimeout(
+        updateDoc(orderRef, {
+          status: 'cancelled',
+          cancelledBy,
+          cancelledAt: now,
+        })
+      ).catch(() => {});
+      return {
+        cloudSaved: false,
+        error: removal.error || 'Unable to delete cancelled order.',
+      };
+    }
+
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -824,20 +1080,57 @@ export async function cancelOrderInFirestore(
 export async function markOrderCashCollected(
   orderId: string,
   collectorLabel: string,
-  role: 'owner' | 'staff'
+  role: 'owner' | 'staff',
+  fallbackOrder?: DairyOrder
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
-    await withTimeout(
-      updateDoc(doc(db, 'orders', orderId), {
+    const { ref: orderRef, existingOrder } = await resolveOrderDocRef(
+      orderId,
+      fallbackOrder?.docId
+    );
+    const baseOrder = existingOrder || fallbackOrder;
+
+    if (baseOrder) {
+      const deliveredOrder: DairyOrder = {
+        ...baseOrder,
         cashCollected: true,
         cashCollectedBy: collectorLabel,
         cashCollectedRole: role,
         cashCollectedAt: now,
         status: 'delivered',
-      })
-    );
-    triggerServerPushNotify({ type: 'order_update', orderId });
+      };
+      await archiveOrderToSalesRecord(deliveredOrder, {
+        cashCollected: true,
+        cashCollectedBy: collectorLabel,
+        deliveredAt: now,
+        deliveredAtMs: Date.now(),
+      });
+      triggerServerPushNotify({
+        type: 'order_update',
+        orderId: deliveredOrder.orderId,
+        order: deliveredOrder,
+      });
+    } else {
+      triggerServerPushNotify({ type: 'order_update', orderId });
+    }
+
+    // Auto-delete delivered order from active orders collection
+    const removal = await removeOrderDocWithFallback(orderRef, {
+      cashCollected: true,
+      cashCollectedBy: collectorLabel,
+      cashCollectedRole: role,
+      cashCollectedAt: now,
+      status: 'delivered',
+    });
+
+    if (!removal.removed) {
+      return {
+        cloudSaved: false,
+        error: removal.error || 'Saved to Weekly Sales, but failed to remove active order.',
+      };
+    }
+
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -849,11 +1142,58 @@ export async function markOrderCashCollected(
 
 export async function updateOrderStatusInFirestore(
   orderId: string,
-  status: 'pending' | 'confirmed' | 'delivered' | 'cancelled'
+  status: 'pending' | 'confirmed' | 'delivered' | 'cancelled',
+  fallbackOrder?: DairyOrder
 ): Promise<{ cloudSaved: boolean; error?: string }> {
+  const now = new Date().toISOString();
   try {
-    await withTimeout(updateDoc(doc(db, 'orders', orderId), { status }));
-    triggerServerPushNotify({ type: 'order_update', orderId });
+    const { ref: orderRef, existingOrder } = await resolveOrderDocRef(
+      orderId,
+      fallbackOrder?.docId
+    );
+    const baseOrder = existingOrder || fallbackOrder;
+
+    if (status === 'delivered') {
+      if (baseOrder) {
+        const deliveredOrder: DairyOrder = {
+          ...baseOrder,
+          status: 'delivered',
+        };
+        await archiveOrderToSalesRecord(deliveredOrder, {
+          deliveredAt: now,
+          deliveredAtMs: Date.now(),
+        });
+        triggerServerPushNotify({
+          type: 'order_update',
+          orderId: deliveredOrder.orderId,
+          order: deliveredOrder,
+        });
+      } else {
+        triggerServerPushNotify({ type: 'order_update', orderId });
+      }
+
+      const removal = await removeOrderDocWithFallback(orderRef, {
+        status: 'delivered',
+      });
+      if (!removal.removed) {
+        return {
+          cloudSaved: false,
+          error: removal.error || 'Saved to Weekly Sales, but failed to remove active order.',
+        };
+      }
+      return { cloudSaved: true };
+    }
+
+    if (status === 'cancelled') {
+      return cancelOrderInFirestore(orderId, 'Admin', fallbackOrder?.docId);
+    }
+
+    await withTimeout(updateDoc(orderRef, { status }));
+    triggerServerPushNotify({
+      type: 'order_update',
+      orderId,
+      order: baseOrder ? { ...baseOrder, status } : undefined,
+    });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -864,19 +1204,28 @@ export async function updateOrderStatusInFirestore(
 }
 
 export async function deleteOrderFromFirestore(
-  orderId: string
+  orderId: string,
+  docId?: string
 ): Promise<{ cloudDeleted: boolean; error?: string }> {
   try {
-    const orderRef = doc(db, 'orders', orderId);
-    const snap = await withTimeout(getDoc(orderRef));
-    const prevOrder = snap.exists()
-      ? normalizeFirestoreOrder(snap.data() as Record<string, unknown>, snap.id)
-      : null;
+    const { ref: orderRef, existingOrder: prevOrder } =
+      await resolveOrderDocRef(orderId, docId);
     const shouldRestoreStock =
       prevOrder &&
       (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
 
-    await withTimeout(deleteDoc(orderRef));
+    if (prevOrder && prevOrder.status === 'delivered') {
+      await archiveOrderToSalesRecord(prevOrder).catch(() => {});
+    }
+
+    const removal = await removeOrderDocWithFallback(orderRef);
+    if (!removal.removed) {
+      return {
+        cloudDeleted: false,
+        error: removal.error || 'Unable to delete order from Firestore.',
+      };
+    }
+
     if (shouldRestoreStock && prevOrder) {
       adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
     }
@@ -887,4 +1236,27 @@ export async function deleteOrderFromFirestore(
       error: formatFirebaseError(err, 'Unable to delete order from Firestore.'),
     };
   }
+}
+
+export async function autoCleanupFinishedOrders(
+  orders: DairyOrder[]
+): Promise<void> {
+  const finished = orders.filter(
+    (o) => !o.deleted && (o.status === 'cancelled' || o.status === 'delivered')
+  );
+  if (finished.length === 0) return;
+
+  await Promise.all(
+    finished.map(async (order) => {
+      try {
+        if (order.status === 'delivered') {
+          await archiveOrderToSalesRecord(order);
+        }
+        const { ref } = await resolveOrderDocRef(order.orderId, order.docId);
+        await removeOrderDocWithFallback(ref, { status: order.status });
+      } catch {
+        // Best-effort background cleanup
+      }
+    })
+  );
 }

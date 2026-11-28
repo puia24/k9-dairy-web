@@ -84,6 +84,8 @@ export interface OrderItem {
 }
 
 export interface DairyOrder {
+  docId?: string;
+  deleted?: boolean;
   orderId: string;
   userId?: string;
   customerName: string;
@@ -112,6 +114,29 @@ export interface DairyOrder {
   cashCollectedAt?: string;
   createdAt: string;
   createdAtMs: number;
+}
+
+export interface SalesRecord {
+  orderId: string;
+  userId?: string;
+  customerName: string;
+  ownerName?: string;
+  phone: string;
+  deliveryAddress: string;
+  paymentMode: PaymentMode;
+  items: OrderItem[];
+  totalCups: number;
+  subtotalRegular: number;
+  bulkSavings: number;
+  totalAmount: number;
+  cashCollected: boolean;
+  cashCollectedBy?: string;
+  scheduledDeliveryDate?: string;
+  scheduledDeliveryTime?: string;
+  createdAt: string;
+  createdAtMs: number;
+  deliveredAt: string;
+  deliveredAtMs: number;
 }
 
 export const PRODUCT_ORDER: ProductId[] = ['sweet_dhoi', 'plain_dhoi', 'rasmalai'];
