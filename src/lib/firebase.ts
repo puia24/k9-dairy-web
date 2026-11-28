@@ -13,8 +13,6 @@ import {
   updateDoc,
   deleteDoc,
   onSnapshot,
-  query,
-  orderBy,
   getDoc,
   getDocs,
 } from 'firebase/firestore';
@@ -37,8 +35,14 @@ const firebaseConfig = {
   appId: "1:488052374607:web:7f240a43d98cc9b6753e3a"
 };
 
+export const FIRESTORE_DATABASE_ID =
+  'ai-studio-android-k9dairyd-81903cc6-a622-4d51-a909-1c14e9028719';
+
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+export const db = getFirestore(
+  app,
+  'ai-studio-android-k9dairyd-81903cc6-a622-4d51-a909-1c14e9028719'
+);
 export const auth = getAuth(app);
 
 const LOCAL_ORDERS_KEY = 'k9_dairy_orders_cache';
@@ -308,11 +312,12 @@ export function subscribeWholesaleUsers(
   onUpdate: (users: WholesaleUser[], synced: boolean) => void,
   onError?: (err: Error) => void
 ): () => void {
-  const q = query(collection(db, 'wholesaleUsers'), orderBy('createdAt', 'desc'));
   return onSnapshot(
-    q,
+    collection(db, 'wholesaleUsers'),
     (snap) => {
-      const list = snap.docs.map((d) => d.data() as WholesaleUser);
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Partial<WholesaleUser>) }) as WholesaleUser)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       saveCachedWholesaleUsers(list);
       onUpdate(list, true);
     },
@@ -551,11 +556,12 @@ export function subscribeTeamMembers(
     })
     .catch(() => {});
 
-  const q = query(collection(db, 'teamMembers'), orderBy('createdAt', 'desc'));
   return onSnapshot(
-    q,
+    collection(db, 'teamMembers'),
     (snap) => {
-      const list = snap.docs.map((d) => d.data() as TeamMember);
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Partial<TeamMember>) }) as TeamMember)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       const finalList = list.length > 0 ? list : [DEFAULT_OWNER_MEMBER];
       saveCachedTeamMembers(finalList);
       onUpdate(finalList, true);
@@ -788,6 +794,98 @@ export async function placeOrderInFirestore(
   }
 }
 
+function parseTimestampMs(raw: unknown, fallbackMs = Date.now()): {
+  iso: string;
+  ms: number;
+} {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { iso: new Date(raw).toISOString(), ms: raw };
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) {
+      return { iso: raw, ms: parsed };
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    const maybeTs = raw as { toDate?: () => Date; seconds?: number };
+    if (typeof maybeTs.toDate === 'function') {
+      const d = maybeTs.toDate();
+      return { iso: d.toISOString(), ms: d.getTime() };
+    }
+    if (typeof maybeTs.seconds === 'number') {
+      const ms = maybeTs.seconds * 1000;
+      return { iso: new Date(ms).toISOString(), ms };
+    }
+  }
+  return { iso: new Date(fallbackMs).toISOString(), ms: fallbackMs };
+}
+
+function normalizeFirestoreOrder(
+  raw: Record<string, unknown>,
+  docId: string
+): DairyOrder {
+  const orderId =
+    typeof raw.orderId === 'string' && raw.orderId.trim()
+      ? raw.orderId.trim()
+      : docId;
+
+  const createdMsInput =
+    typeof raw.createdAtMs === 'number' ? raw.createdAtMs : undefined;
+  const parsedCreated = parseTimestampMs(
+    raw.createdAt ?? createdMsInput,
+    createdMsInput ?? Date.now()
+  );
+  const finalMs = createdMsInput ?? parsedCreated.ms;
+
+  const rawStatus = String(raw.status || 'pending').toLowerCase();
+  const status: DairyOrder['status'] =
+    rawStatus === 'confirmed' ||
+    rawStatus === 'delivered' ||
+    rawStatus === 'cancelled'
+      ? rawStatus
+      : 'pending';
+
+  const items: DairyOrder['items'] = Array.isArray(raw.items)
+    ? raw.items.map((item) => {
+        const it = (item || {}) as Record<string, unknown>;
+        const qty = Number(it.quantity ?? 0) || 0;
+        const unitPrice = Number(it.unitPrice ?? 0) || 0;
+        const lineTotal = Number(it.lineTotal ?? qty * unitPrice) || 0;
+        return {
+          productId: (it.productId as DairyOrder['items'][number]['productId']) || 'sweet_dhoi',
+          name: String(it.name || 'Dairy Item'),
+          quantity: qty,
+          unitPrice,
+          regularUnitPrice: Number(it.regularUnitPrice ?? unitPrice) || unitPrice,
+          lineTotal,
+          bulkApplied: Boolean(it.bulkApplied),
+        };
+      })
+    : [];
+
+  const computedCups = items.reduce((sum, i) => sum + i.quantity, 0);
+  const computedTotal = items.reduce((sum, i) => sum + i.lineTotal, 0);
+
+  return {
+    ...(raw as unknown as DairyOrder),
+    orderId,
+    customerName: String(raw.customerName || 'Wholesale Shop'),
+    phone: String(raw.phone || ''),
+    deliveryAddress: String(raw.deliveryAddress || ''),
+    paymentMode: raw.paymentMode === 'UPI' ? 'UPI' : 'COD',
+    items,
+    totalCups: Number(raw.totalCups ?? computedCups) || computedCups,
+    subtotalRegular: Number(raw.subtotalRegular ?? computedTotal) || computedTotal,
+    bulkSavings: Number(raw.bulkSavings ?? 0) || 0,
+    totalAmount: Number(raw.totalAmount ?? computedTotal) || computedTotal,
+    status,
+    cashCollected: Boolean(raw.cashCollected),
+    createdAt: parsedCreated.iso,
+    createdAtMs: finalMs,
+  };
+}
+
 export function subscribeLiveOrders(
   onUpdate: (orders: DairyOrder[], syncedFromCloud: boolean) => void,
   onError?: (err: Error) => void
@@ -800,15 +898,12 @@ export function subscribeLiveOrders(
       const cloudMap = new Map<string, DairyOrder>();
 
       for (const d of snapshot.docs) {
-        const data = d.data() as DairyOrder;
-        const orderId = data.orderId || d.id;
-        if (deletedSet.has(orderId)) continue;
-        cloudMap.set(orderId, {
-          ...data,
-          orderId,
-          createdAtMs:
-            data.createdAtMs || Date.parse(data.createdAt || '') || Date.now(),
-        });
+        const normalized = normalizeFirestoreOrder(
+          d.data() as Record<string, unknown>,
+          d.id
+        );
+        if (deletedSet.has(normalized.orderId)) continue;
+        cloudMap.set(normalized.orderId, normalized);
       }
 
       // Preserve any locally created or locally modified orders not yet confirmed synced
