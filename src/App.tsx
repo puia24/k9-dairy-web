@@ -39,8 +39,10 @@ import {
   InAppNotification,
   PushPermissionState,
   getPushPermission,
+  registerBackgroundOrderSync,
   registerNotificationServiceWorker,
   requestPushPermission,
+  syncWatchContextToServiceWorker,
   triggerBrowserPushNotification,
 } from './lib/notifications';
 import { computeOrderSummary, formatINR } from './lib/pricing';
@@ -168,9 +170,46 @@ export default function App() {
   }, [storeTab]);
 
   useEffect(() => {
-    registerNotificationServiceWorker();
+    registerNotificationServiceWorker().then(() => {
+      if (getPushPermission() === 'granted') {
+        registerBackgroundOrderSync();
+      }
+    });
     setPushPermission(getPushPermission());
   }, []);
+
+  useEffect(() => {
+    const knownOrders: Record<
+      string,
+      {
+        status: string;
+        scheduledDeliveryDate?: string;
+        scheduledDeliveryTime?: string;
+      }
+    > = {};
+    for (const o of orders) {
+      knownOrders[o.orderId] = {
+        status: o.status,
+        scheduledDeliveryDate: o.scheduledDeliveryDate,
+        scheduledDeliveryTime: o.scheduledDeliveryTime,
+      };
+    }
+
+    syncWatchContextToServiceWorker({
+      isTeamMember: Boolean(teamMember),
+      savedOrderIds: loadSavedOrderIds(),
+      customerPhone:
+        customerUser?.phone || activeOrderPhone || loadSavedShopPhone(),
+      soundEnabled: appSettings.soundEnabled,
+      knownOrders,
+    });
+  }, [
+    teamMember,
+    customerUser,
+    activeOrderPhone,
+    appSettings.soundEnabled,
+    orders,
+  ]);
 
   const handleEnablePush = async () => {
     const res = await requestPushPermission();
@@ -311,6 +350,7 @@ export default function App() {
                 title,
                 body,
                 tag: `k9-new-order-${order.orderId}`,
+                url: '/?admin=1',
               });
               break;
             }

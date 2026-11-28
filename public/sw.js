@@ -1,9 +1,15 @@
-const CACHE_NAME = 'k9-dairy-shell-v1';
+const CACHE_NAME = 'k9-dairy-shell-v3';
+const SW_STATE_CACHE = 'k9-sw-state';
+const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
+const FIRESTORE_ORDERS_URL =
+  'https://firestore.googleapis.com/v1/projects/k9-dairy-live/databases/(default)/documents/orders?pageSize=50';
+
 const APP_SHELL_URLS = [
   '/',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
+  '/notification-badge.png',
   '/apple-touch-icon.png',
 ];
 
@@ -23,7 +29,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key !== CACHE_NAME && key !== SW_STATE_CACHE)
             .map((key) => caches.delete(key))
         )
       )
@@ -37,9 +43,8 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/.well-known/')) return;
 
-  // Never intercept Vite HMR / module source requests aggressively in dev;
-  // use network-first with cache fallback for PWA installability & offline shell.
   event.respondWith(
     fetch(request)
       .then((response) => {
@@ -58,6 +63,245 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(() => caches.match(request))
+  );
+});
+
+function normalizePhone(raw) {
+  if (!raw) return '';
+  const trimmed = String(raw).trim().toLowerCase();
+  if (trimmed.includes('@')) return trimmed;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : trimmed;
+}
+
+function readFsString(field) {
+  if (!field) return '';
+  if (typeof field.stringValue === 'string') return field.stringValue;
+  return '';
+}
+
+function readFsNumber(field) {
+  if (!field) return 0;
+  if (field.integerValue !== undefined) return Number(field.integerValue) || 0;
+  if (field.doubleValue !== undefined) return Number(field.doubleValue) || 0;
+  return 0;
+}
+
+function parseFirestoreDoc(doc) {
+  const fields = doc.fields || {};
+  const docId = (doc.name || '').split('/').pop() || '';
+  return {
+    orderId: readFsString(fields.orderId) || docId,
+    customerName: readFsString(fields.customerName) || 'Wholesale Shop',
+    deliveryAddress: readFsString(fields.deliveryAddress) || '',
+    phone: readFsString(fields.phone) || '',
+    status: (readFsString(fields.status) || 'pending').toLowerCase(),
+    scheduledDeliveryDate: readFsString(fields.scheduledDeliveryDate) || '',
+    scheduledDeliveryTime: readFsString(fields.scheduledDeliveryTime) || '',
+    cancelledBy: readFsString(fields.cancelledBy) || '',
+    totalCups: readFsNumber(fields.totalCups),
+    totalAmount: readFsNumber(fields.totalAmount),
+  };
+}
+
+async function loadWatchContext() {
+  try {
+    const cache = await caches.open(SW_STATE_CACHE);
+    const res = await cache.match(WATCH_CONTEXT_KEY);
+    if (!res) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function saveWatchContext(ctx) {
+  try {
+    const cache = await caches.open(SW_STATE_CACHE);
+    await cache.put(
+      WATCH_CONTEXT_KEY,
+      new Response(JSON.stringify(ctx), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+async function showSystemNotification({ title, body, tag, url, soundEnabled }) {
+  const useSound = soundEnabled !== false;
+  await self.registration.showNotification(title, {
+    body,
+    tag,
+    icon: '/icon-192.png',
+    badge: '/notification-badge.png',
+    renotify: true,
+    silent: !useSound,
+    requireInteraction: true,
+    vibrate: useSound ? [250, 100, 250] : undefined,
+    data: { url: url || '/' },
+  });
+}
+
+async function checkOrdersInBackground() {
+  if (self.Notification && Notification.permission !== 'granted') return;
+
+  // If a visible foreground tab is open, its real-time Firestore onSnapshot handles notifications.
+  const allClients = await self.clients.matchAll({
+    type: 'window',
+    includeUncontrolled: true,
+  });
+  const hasVisibleClient = allClients.some(
+    (c) => c.visibilityState === 'visible'
+  );
+  if (hasVisibleClient) return;
+
+  const ctx = await loadWatchContext();
+  if (!ctx) return;
+
+  const res = await fetch(FIRESTORE_ORDERS_URL, { cache: 'no-store' });
+  if (!res.ok) return;
+  const data = await res.json();
+  const docs = Array.isArray(data.documents) ? data.documents : [];
+  const orders = docs.map(parseFirestoreDoc);
+
+  const prevMap = ctx.knownOrders || {};
+  const nextMap = {};
+  const savedIds = Array.isArray(ctx.savedOrderIds) ? ctx.savedOrderIds : [];
+  const custPhone = normalizePhone(ctx.customerPhone);
+  const soundEnabled = ctx.soundEnabled !== false;
+
+  for (const order of orders) {
+    nextMap[order.orderId] = {
+      status: order.status,
+      scheduledDeliveryDate: order.scheduledDeliveryDate,
+      scheduledDeliveryTime: order.scheduledDeliveryTime,
+    };
+
+    const prev = prevMap[order.orderId];
+
+    // 1. Admin / Staff alert for new pending order
+    if (ctx.isTeamMember && !prev && order.status === 'pending') {
+      await showSystemNotification({
+        title: `New Wholesale Order #${order.orderId}`,
+        body: `${order.customerName} (${order.deliveryAddress}) · ${order.totalCups} cups · ₹${order.totalAmount}`,
+        tag: `k9-new-order-${order.orderId}`,
+        url: '/?admin=1',
+        soundEnabled,
+      });
+    }
+
+    // 2. Customer alert for admin responses
+    const isMine =
+      savedIds.includes(order.orderId) ||
+      (custPhone.length >= 10 && normalizePhone(order.phone) === custPhone);
+
+    if (isMine && prev) {
+      const scheduleChanged =
+        Boolean(order.scheduledDeliveryDate) &&
+        (order.scheduledDeliveryDate !== prev.scheduledDeliveryDate ||
+          order.scheduledDeliveryTime !== prev.scheduledDeliveryTime ||
+          (prev.status === 'pending' && order.status === 'confirmed'));
+
+      if (scheduleChanged && order.status !== 'cancelled') {
+        await showSystemNotification({
+          title: `Delivery Scheduled · #${order.orderId}`,
+          body: `K9 Dairy confirmed delivery for ${order.scheduledDeliveryDate} (${order.scheduledDeliveryTime}).`,
+          tag: `k9-order-update-${order.orderId}`,
+          url: '/',
+          soundEnabled,
+        });
+      } else if (order.status === 'delivered' && prev.status !== 'delivered') {
+        await showSystemNotification({
+          title: `Order Delivered · #${order.orderId}`,
+          body: `Your order (${order.totalCups} cups) has been marked delivered.`,
+          tag: `k9-order-update-${order.orderId}`,
+          url: '/',
+          soundEnabled,
+        });
+      } else if (
+        order.status === 'cancelled' &&
+        prev.status !== 'cancelled' &&
+        !order.cancelledBy.includes('(Shopkeeper)')
+      ) {
+        await showSystemNotification({
+          title: `Order Cancelled · #${order.orderId}`,
+          body: `Order #${order.orderId} was cancelled by ${order.cancelledBy || 'Admin'}.`,
+          tag: `k9-order-update-${order.orderId}`,
+          url: '/',
+          soundEnabled,
+        });
+      }
+    }
+  }
+
+  await saveWatchContext({
+    ...ctx,
+    knownOrders: nextMap,
+    updatedAt: Date.now(),
+  });
+}
+
+self.addEventListener('message', (event) => {
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object') return;
+
+  if (msg.type === 'K9_SYNC_WATCH_CONTEXT' && msg.payload) {
+    event.waitUntil(saveWatchContext(msg.payload));
+  } else if (msg.type === 'K9_CHECK_ORDERS_NOW') {
+    event.waitUntil(checkOrdersInBackground().catch(() => {}));
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'k9-order-poll') {
+    event.waitUntil(checkOrdersInBackground().catch(() => {}));
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'k9-order-sync') {
+    event.waitUntil(checkOrdersInBackground().catch(() => {}));
+  }
+});
+
+// Handle standard Web Push / FCM push messages even when the app is completely closed
+self.addEventListener('push', (event) => {
+  let title = 'K9 Dairy Delights';
+  let body = 'You have a new wholesale order update.';
+  let tag = 'k9-dairy-push';
+  let url = '/';
+
+  if (event.data) {
+    try {
+      const payload = event.data.json();
+      title =
+        (payload.notification && payload.notification.title) ||
+        payload.title ||
+        title;
+      body =
+        (payload.notification && payload.notification.body) ||
+        payload.body ||
+        body;
+      tag = payload.tag || tag;
+      url = (payload.data && payload.data.url) || payload.url || url;
+    } catch {
+      const text = event.data.text();
+      if (text) body = text;
+    }
+  }
+
+  event.waitUntil(
+    loadWatchContext().then((ctx) =>
+      showSystemNotification({
+        title,
+        body,
+        tag,
+        url,
+        soundEnabled: ctx ? ctx.soundEnabled !== false : true,
+      })
+    )
   );
 });
 

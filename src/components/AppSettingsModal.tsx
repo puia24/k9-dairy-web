@@ -14,7 +14,10 @@ import {
   APP_THEMES,
   DEFAULT_APP_SETTINGS,
 } from '../lib/appSettings';
-import { PushPermissionState, playNotificationChime } from '../lib/notifications';
+import {
+  PushPermissionState,
+  sendTestSystemNotification,
+} from '../lib/notifications';
 
 interface AppSettingsModalProps {
   settings: AppSettings;
@@ -52,9 +55,6 @@ export function AppSettingsModal({
       ...settings,
       soundEnabled: nextSound,
     });
-    if (nextSound) {
-      playNotificationChime();
-    }
   };
 
   const handleSelectDefaultTab = (defaultTab: 'catalog' | 'my_orders') => {
@@ -224,27 +224,34 @@ export function AppSettingsModal({
           </div>
         </div>
 
-        {/* 4. Notifications & Chime */}
+        {/* 4. Notifications & System Sound */}
         <div className="space-y-2.5">
           <h3 className="text-xs font-bold uppercase tracking-wide text-[#132B45]">
-            Alerts &amp; Sound
+            Alerts &amp; System Sound
           </h3>
 
           <button
             type="button"
             onClick={handleToggleSound}
-            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] flex items-center justify-between gap-3 cursor-pointer"
+            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] flex items-center justify-between gap-3 cursor-pointer text-left"
           >
-            <span className="flex items-center gap-2 text-xs font-semibold text-[#132B45]">
+            <div className="flex items-center gap-2.5 min-w-0">
               {settings.soundEnabled ? (
-                <Volume2 className="w-4 h-4 text-[#1D4B7A]" />
+                <Volume2 className="w-4 h-4 text-[#1D4B7A] shrink-0" />
               ) : (
-                <VolumeX className="w-4 h-4 text-[#4E657E]" />
+                <VolumeX className="w-4 h-4 text-[#4E657E] shrink-0" />
               )}
-              Order Alert Sound Chime
-            </span>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#132B45]">
+                  System Notification Sound
+                </p>
+                <p className="text-[11px] text-[#4E657E] truncate">
+                  Uses your phone&apos;s default alert tone &amp; vibration
+                </p>
+              </div>
+            </div>
             <span
-              className={`text-xs font-bold ${
+              className={`text-xs font-bold shrink-0 ${
                 settings.soundEnabled ? 'text-[#166534]' : 'text-[#4E657E]'
               }`}
             >
@@ -260,11 +267,17 @@ export function AppSettingsModal({
                 ) : (
                   <Bell className="w-4 h-4 text-[#1D4B7A]" />
                 )}
-                Push Notifications
+                Background &amp; Lockscreen Alerts
               </span>
 
               {pushPermission === 'granted' ? (
-                <span className="text-xs font-bold text-[#166534]">Active</span>
+                <button
+                  type="button"
+                  onClick={() => sendTestSystemNotification()}
+                  className="min-h-[32px] px-3 py-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#166534] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Test Alert
+                </button>
               ) : pushPermission === 'denied' ? (
                 <span className="text-xs font-semibold text-[#991B1B]">
                   Blocked
@@ -273,7 +286,7 @@ export function AppSettingsModal({
                 <button
                   type="button"
                   onClick={onEnablePush}
-                  className="min-h-[32px] px-3 py-1 rounded-lg bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[32px] px-3 py-1 rounded-lg bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   Enable
                 </button>

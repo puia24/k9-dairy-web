@@ -10,7 +10,23 @@ export interface InAppNotification {
   createdAt: number;
 }
 
-let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+export interface WatchContextPayload {
+  isTeamMember: boolean;
+  savedOrderIds: string[];
+  customerPhone: string;
+  soundEnabled: boolean;
+  knownOrders: Record<
+    string,
+    {
+      status: string;
+      scheduledDeliveryDate?: string;
+      scheduledDeliveryTime?: string;
+    }
+  >;
+}
+
+let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null =
+  null;
 
 export function isPushSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
@@ -28,10 +44,71 @@ export function registerNotificationServiceWorker(): Promise<ServiceWorkerRegist
   if (!swRegistrationPromise) {
     swRegistrationPromise = navigator.serviceWorker
       .register('/sw.js')
-      .then((reg) => reg)
+      .then((reg) => {
+        reg.update().catch(() => {});
+        return reg;
+      })
       .catch(() => null);
   }
   return swRegistrationPromise;
+}
+
+export async function registerBackgroundOrderSync(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg =
+      (await registerNotificationServiceWorker()) ||
+      (await navigator.serviceWorker.ready);
+    if (!reg) return;
+
+    const regWithSync = reg as ServiceWorkerRegistration & {
+      periodicSync?: {
+        register: (tag: string, opts: { minInterval: number }) => Promise<void>;
+      };
+      sync?: {
+        register: (tag: string) => Promise<void>;
+      };
+    };
+
+    if (regWithSync.periodicSync && 'permissions' in navigator) {
+      try {
+        const status = await navigator.permissions.query({
+          name: 'periodic-background-sync' as PermissionName,
+        });
+        if (status.state === 'granted') {
+          await regWithSync.periodicSync.register('k9-order-poll', {
+            minInterval: 15 * 60 * 1000,
+          });
+        }
+      } catch {
+        // Periodic background sync not granted or unsupported on this browser
+      }
+    }
+
+    if (regWithSync.sync) {
+      await regWithSync.sync.register('k9-order-sync').catch(() => {});
+    }
+  } catch {
+    // Ignore background sync registration errors
+  }
+}
+
+export async function syncWatchContextToServiceWorker(
+  payload: WatchContextPayload
+): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await registerNotificationServiceWorker();
+    const target = navigator.serviceWorker.controller || reg?.active;
+    if (target) {
+      target.postMessage({
+        type: 'K9_SYNC_WATCH_CONTEXT',
+        payload,
+      });
+    }
+  } catch {
+    // Ignore messaging errors
+  }
 }
 
 export async function requestPushPermission(): Promise<PushPermissionState> {
@@ -39,46 +116,12 @@ export async function requestPushPermission(): Promise<PushPermissionState> {
   await registerNotificationServiceWorker();
   try {
     const result = await Notification.requestPermission();
+    if (result === 'granted') {
+      await registerBackgroundOrderSync();
+    }
     return result;
   } catch {
     return Notification.permission;
-  }
-}
-
-export function playNotificationChime() {
-  if (typeof window === 'undefined') return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const playTone = (freq: number, start: number, duration: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(0.14, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + duration);
-    };
-
-    playTone(587.33, now, 0.14); // D5
-    playTone(880.0, now + 0.13, 0.24); // A5
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 600);
-  } catch {
-    // Ignore audio context autoplay restrictions
   }
 }
 
@@ -88,25 +131,35 @@ export async function triggerBrowserPushNotification(options: {
   tag: string;
   url?: string;
 }): Promise<void> {
-  if (loadAppSettings().soundEnabled) {
-    playNotificationChime();
-  }
-
   if (!isPushSupported() || Notification.permission !== 'granted') {
     return;
   }
 
-  const payload: NotificationOptions & { renotify?: boolean } = {
+  const { soundEnabled } = loadAppSettings();
+
+  // Setting silent: !soundEnabled ensures the device plays its native OS system notification sound
+  const payload: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+    requireInteraction?: boolean;
+  } = {
     body: options.body,
     tag: options.tag,
     icon: '/icon-192.png',
-    badge: '/icon-192.png',
+    badge: '/notification-badge.png',
     renotify: true,
+    silent: !soundEnabled,
+    requireInteraction: true,
+    vibrate: soundEnabled ? [250, 100, 250] : undefined,
     data: { url: options.url || '/' },
   };
 
   try {
-    const reg = await registerNotificationServiceWorker();
+    const reg =
+      (await registerNotificationServiceWorker()) ||
+      ('serviceWorker' in navigator
+        ? await navigator.serviceWorker.ready
+        : null);
     if (reg && 'showNotification' in reg) {
       await reg.showNotification(options.title, payload);
       return;
@@ -120,4 +173,13 @@ export async function triggerBrowserPushNotification(options: {
   } catch {
     // Ignore environments where window.Notification constructor is disallowed
   }
+}
+
+export async function sendTestSystemNotification(): Promise<void> {
+  await triggerBrowserPushNotification({
+    title: 'K9 Dairy Delights · System Alert Active',
+    body: 'Order notifications will use your phone system sound even when the screen is off.',
+    tag: `k9-test-alert-${Date.now()}`,
+    url: '/',
+  });
 }
