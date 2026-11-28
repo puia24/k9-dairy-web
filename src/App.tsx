@@ -38,12 +38,15 @@ import {
 import {
   InAppNotification,
   PushPermissionState,
+  ensureWebPushSubscription,
   getPushPermission,
+  hasActivePushSubscription,
   registerBackgroundOrderSync,
   registerNotificationServiceWorker,
   requestPushPermission,
   syncWatchContextToServiceWorker,
   triggerBrowserPushNotification,
+  triggerHapticVibration,
 } from './lib/notifications';
 import { computeOrderSummary, formatINR } from './lib/pricing';
 import { ProductCard } from './components/ProductCard';
@@ -172,6 +175,7 @@ export default function App() {
   useEffect(() => {
     registerNotificationServiceWorker().then(() => {
       if (getPushPermission() === 'granted') {
+        ensureWebPushSubscription();
         registerBackgroundOrderSync();
       }
     });
@@ -346,11 +350,16 @@ export default function App() {
                 createdAt: Date.now(),
               });
 
-              triggerBrowserPushNotification({
-                title,
-                body,
-                tag: `k9-new-order-${order.orderId}`,
-                url: '/?admin=1',
+              triggerHapticVibration();
+              hasActivePushSubscription().then((isSubscribed) => {
+                if (!isSubscribed) {
+                  triggerBrowserPushNotification({
+                    title,
+                    body,
+                    tag: `k9-new-order-${order.orderId}`,
+                    url: '/?admin=1',
+                  });
+                }
               });
               break;
             }
@@ -410,10 +419,18 @@ export default function App() {
               setUnreadCustomerUpdates((c) => c + 1);
             }
 
-            triggerBrowserPushNotification({
-              title,
-              body,
-              tag: `k9-order-update-${order.orderId}`,
+            triggerHapticVibration();
+            const alertTitle = title;
+            const alertBody = body;
+            const alertTag = `k9-order-update-${order.orderId}`;
+            hasActivePushSubscription().then((isSubscribed) => {
+              if (!isSubscribed) {
+                triggerBrowserPushNotification({
+                  title: alertTitle,
+                  body: alertBody,
+                  tag: alertTag,
+                });
+              }
             });
             break;
           }

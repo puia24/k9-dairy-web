@@ -613,12 +613,26 @@ function sortOrdersDesc(orders: DairyOrder[]): DairyOrder[] {
   });
 }
 
+function triggerServerPushNotify(
+  payload:
+    | { type: 'new_order'; order: DairyOrder }
+    | { type: 'order_update'; orderId: string }
+) {
+  if (typeof fetch !== 'function') return;
+  fetch('/api/push/notify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
 export async function placeOrderInFirestore(
   order: DairyOrder
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   try {
     await withTimeout(setDoc(doc(db, 'orders', order.orderId), order));
     adjustStockByOrderItems(order.items, 'deduct').catch(() => {});
+    triggerServerPushNotify({ type: 'new_order', order });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -762,6 +776,7 @@ export async function respondToOrderInFirestore(
         respondedAt: now,
       })
     );
+    triggerServerPushNotify({ type: 'order_update', orderId });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -796,6 +811,7 @@ export async function cancelOrderInFirestore(
     if (shouldRestoreStock && prevOrder) {
       adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
     }
+    triggerServerPushNotify({ type: 'order_update', orderId });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -821,6 +837,7 @@ export async function markOrderCashCollected(
         status: 'delivered',
       })
     );
+    triggerServerPushNotify({ type: 'order_update', orderId });
     return { cloudSaved: true };
   } catch (err) {
     return {
@@ -836,6 +853,7 @@ export async function updateOrderStatusInFirestore(
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   try {
     await withTimeout(updateDoc(doc(db, 'orders', orderId), { status }));
+    triggerServerPushNotify({ type: 'order_update', orderId });
     return { cloudSaved: true };
   } catch (err) {
     return {

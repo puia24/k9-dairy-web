@@ -27,6 +27,30 @@ export interface WatchContextPayload {
 
 let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null =
   null;
+let lastWatchContext: WatchContextPayload | null = null;
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export function triggerHapticVibration(): void {
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
+    return;
+  }
+  if (!loadAppSettings().soundEnabled) return;
+  try {
+    navigator.vibrate([300, 150, 300, 150, 300]);
+  } catch {
+    // Ignore unsupported or blocked vibration
+  }
+}
 
 export function isPushSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
@@ -51,6 +75,84 @@ export function registerNotificationServiceWorker(): Promise<ServiceWorkerRegist
       .catch(() => null);
   }
   return swRegistrationPromise;
+}
+
+export async function getActivePushSubscription(): Promise<PushSubscription | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    const reg =
+      (await registerNotificationServiceWorker()) ||
+      (await navigator.serviceWorker.ready);
+    if (!reg || !('pushManager' in reg)) return null;
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+export async function hasActivePushSubscription(): Promise<boolean> {
+  const sub = await getActivePushSubscription();
+  return Boolean(sub?.endpoint);
+}
+
+export async function ensureWebPushSubscription(
+  contextOverride?: Partial<WatchContextPayload>
+): Promise<boolean> {
+  if (!isPushSupported() || Notification.permission !== 'granted') {
+    return false;
+  }
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return false;
+  }
+
+  try {
+    await registerNotificationServiceWorker();
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg || !('pushManager' in reg)) {
+      return false;
+    }
+
+    const keyRes = await fetch('/api/push/vapid-public-key');
+    if (!keyRes.ok) return false;
+    const keyData = (await keyRes.json()) as { publicKey?: string };
+    if (!keyData.publicKey) return false;
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey) as unknown as BufferSource,
+      });
+    }
+
+    const ctx = {
+      isTeamMember:
+        contextOverride?.isTeamMember ?? lastWatchContext?.isTeamMember ?? false,
+      customerPhone:
+        contextOverride?.customerPhone ?? lastWatchContext?.customerPhone ?? '',
+      savedOrderIds:
+        contextOverride?.savedOrderIds ?? lastWatchContext?.savedOrderIds ?? [],
+      soundEnabled:
+        contextOverride?.soundEnabled ??
+        lastWatchContext?.soundEnabled ??
+        loadAppSettings().soundEnabled,
+    };
+
+    const syncRes = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subscription: sub.toJSON(),
+        ...ctx,
+      }),
+    });
+
+    return syncRes.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function registerBackgroundOrderSync(): Promise<void> {
@@ -96,6 +198,7 @@ export async function registerBackgroundOrderSync(): Promise<void> {
 export async function syncWatchContextToServiceWorker(
   payload: WatchContextPayload
 ): Promise<void> {
+  lastWatchContext = payload;
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = await registerNotificationServiceWorker();
@@ -105,6 +208,9 @@ export async function syncWatchContextToServiceWorker(
         type: 'K9_SYNC_WATCH_CONTEXT',
         payload,
       });
+    }
+    if (isPushSupported() && Notification.permission === 'granted') {
+      await ensureWebPushSubscription(payload);
     }
   } catch {
     // Ignore messaging errors
@@ -117,6 +223,7 @@ export async function requestPushPermission(): Promise<PushPermissionState> {
   try {
     const result = await Notification.requestPermission();
     if (result === 'granted') {
+      await ensureWebPushSubscription();
       await registerBackgroundOrderSync();
     }
     return result;
@@ -136,8 +243,8 @@ export async function triggerBrowserPushNotification(options: {
   }
 
   const { soundEnabled } = loadAppSettings();
+  triggerHapticVibration();
 
-  // Setting silent: !soundEnabled ensures the device plays its native OS system notification sound
   const payload: NotificationOptions & {
     renotify?: boolean;
     vibrate?: number[];
@@ -150,7 +257,7 @@ export async function triggerBrowserPushNotification(options: {
     renotify: true,
     silent: !soundEnabled,
     requireInteraction: true,
-    vibrate: soundEnabled ? [250, 100, 250] : undefined,
+    vibrate: soundEnabled ? [300, 150, 300, 150, 300] : undefined,
     data: { url: options.url || '/' },
   };
 
@@ -176,9 +283,32 @@ export async function triggerBrowserPushNotification(options: {
 }
 
 export async function sendTestSystemNotification(): Promise<void> {
+  triggerHapticVibration();
+
+  try {
+    await ensureWebPushSubscription();
+    const sub = await getActivePushSubscription();
+    if (sub?.endpoint) {
+      const res = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          endpoint: sub.endpoint,
+          soundEnabled: loadAppSettings().soundEnabled,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean };
+        if (data.ok) return;
+      }
+    }
+  } catch {
+    // Fallback to direct Service Worker notification below
+  }
+
   await triggerBrowserPushNotification({
     title: 'K9 Dairy Delights · System Alert Active',
-    body: 'Order notifications will use your phone system sound even when the screen is off.',
+    body: 'Order notifications will use your phone system sound & vibration even when the app is closed.',
     tag: `k9-test-alert-${Date.now()}`,
     url: '/',
   });

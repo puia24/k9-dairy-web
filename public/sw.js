@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k9-dairy-shell-v3';
+const CACHE_NAME = 'k9-dairy-shell-v4';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
@@ -139,7 +139,7 @@ async function showSystemNotification({ title, body, tag, url, soundEnabled }) {
     renotify: true,
     silent: !useSound,
     requireInteraction: true,
-    vibrate: useSound ? [250, 100, 250] : undefined,
+    vibrate: useSound ? [300, 150, 300, 150, 300] : undefined,
     data: { url: url || '/' },
   });
 }
@@ -272,6 +272,7 @@ self.addEventListener('push', (event) => {
   let body = 'You have a new wholesale order update.';
   let tag = 'k9-dairy-push';
   let url = '/';
+  let payloadSound;
 
   if (event.data) {
     try {
@@ -286,6 +287,9 @@ self.addEventListener('push', (event) => {
         body;
       tag = payload.tag || tag;
       url = (payload.data && payload.data.url) || payload.url || url;
+      if (typeof payload.soundEnabled === 'boolean') {
+        payloadSound = payload.soundEnabled;
+      }
     } catch {
       const text = event.data.text();
       if (text) body = text;
@@ -293,15 +297,62 @@ self.addEventListener('push', (event) => {
   }
 
   event.waitUntil(
-    loadWatchContext().then((ctx) =>
-      showSystemNotification({
+    loadWatchContext().then((ctx) => {
+      const soundEnabled =
+        payloadSound !== undefined
+          ? payloadSound
+          : ctx
+          ? ctx.soundEnabled !== false
+          : true;
+      return showSystemNotification({
         title,
         body,
         tag,
         url,
-        soundEnabled: ctx ? ctx.soundEnabled !== false : true,
-      })
-    )
+        soundEnabled,
+      });
+    })
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const keyRes = await fetch('/api/push/vapid-public-key');
+        if (!keyRes.ok) return;
+        const { publicKey } = await keyRes.json();
+        if (!publicKey) return;
+        const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
+        const base64 = (publicKey + padding)
+          .replace(/-/g, '+')
+          .replace(/_/g, '/');
+        const raw = atob(base64);
+        const keyBytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) {
+          keyBytes[i] = raw.charCodeAt(i);
+        }
+
+        const sub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes,
+        });
+        const ctx = (await loadWatchContext()) || {};
+        await fetch('/api/push/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subscription: sub.toJSON(),
+            isTeamMember: Boolean(ctx.isTeamMember),
+            customerPhone: ctx.customerPhone || '',
+            savedOrderIds: ctx.savedOrderIds || [],
+            soundEnabled: ctx.soundEnabled !== false,
+          }),
+        });
+      } catch {
+        // Ignore resubscribe failure when offline
+      }
+    })()
   );
 });
 
