@@ -75,6 +75,7 @@ interface CheckoutPanelProps {
   onResetCart: () => void;
   onUpdateQuantity: (id: ProductId, qty: number) => void;
   onOrderActivity: (phone: string) => void;
+  onViewMyOrders?: () => void;
 }
 
 export function CheckoutPanel({
@@ -83,6 +84,7 @@ export function CheckoutPanel({
   onResetCart,
   onUpdateQuantity,
   onOrderActivity,
+  onViewMyOrders,
 }: CheckoutPanelProps) {
   const summary = computeOrderSummary(quantities, config);
   const initialProfile = loadShopProfile();
@@ -349,7 +351,7 @@ export function CheckoutPanel({
             </div>
           </div>
 
-          <div className="mt-8 flex flex-col sm:flex-row gap-3">
+          <div className="mt-8 flex flex-col sm:flex-row flex-wrap gap-3">
             {!isCancelled && (
               <a
                 href={whatsappHref}
@@ -360,6 +362,17 @@ export function CheckoutPanel({
                 <MessageCircle className="w-4 h-4" />
                 Send Order via WhatsApp
               </a>
+            )}
+
+            {onViewMyOrders && (
+              <button
+                type="button"
+                onClick={onViewMyOrders}
+                className="min-h-[48px] px-5 py-3 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Track in My Orders
+                <ArrowRight className="w-4 h-4" />
+              </button>
             )}
 
             {!isCancelled && !confirmCancel && (

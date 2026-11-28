@@ -1,21 +1,30 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, MessageCircle, Package, XCircle } from 'lucide-react';
+import {
+  Bell,
+  BellRing,
+  CalendarClock,
+  MessageCircle,
+  Package,
+  XCircle,
+  ArrowLeft,
+} from 'lucide-react';
 import { DairyOrder, StoreConfig } from '../types';
 import {
   cancelOrderInFirestore,
   normalizeIdentifier,
   subscribeLiveOrders,
 } from '../lib/firebase';
+import { PushPermissionState } from '../lib/notifications';
 import {
   buildWhatsAppOrderUrl,
   formatINR,
   formatShortDateTime,
 } from '../lib/pricing';
 
-const MY_ORDER_IDS_KEY = 'k9_dairy_my_order_ids';
-const SHOP_PROFILE_KEY = 'k9_dairy_shop_profile';
+export const MY_ORDER_IDS_KEY = 'k9_dairy_my_order_ids';
+export const SHOP_PROFILE_KEY = 'k9_dairy_shop_profile';
 
-function loadSavedOrderIds(): string[] {
+export function loadSavedOrderIds(): string[] {
   try {
     const raw = localStorage.getItem(MY_ORDER_IDS_KEY);
     return raw ? (JSON.parse(raw) as string[]) : [];
@@ -24,7 +33,7 @@ function loadSavedOrderIds(): string[] {
   }
 }
 
-function loadSavedPhone(): string {
+export function loadSavedShopPhone(): string {
   try {
     const raw = localStorage.getItem(SHOP_PROFILE_KEY);
     if (!raw) return '';
@@ -37,12 +46,23 @@ function loadSavedPhone(): string {
 interface MyOrdersPanelProps {
   config: StoreConfig;
   activePhone: string;
+  orders?: DairyOrder[];
+  pushPermission?: PushPermissionState;
+  onEnablePush?: () => void;
+  onBackToCatalog?: () => void;
 }
 
-export function MyOrdersPanel({ config, activePhone }: MyOrdersPanelProps) {
-  const [allOrders, setAllOrders] = useState<DairyOrder[]>([]);
+export function MyOrdersPanel({
+  config,
+  activePhone,
+  orders: externalOrders,
+  pushPermission = 'default',
+  onEnablePush,
+  onBackToCatalog,
+}: MyOrdersPanelProps) {
+  const [internalOrders, setInternalOrders] = useState<DairyOrder[]>([]);
   const [lookupPhone, setLookupPhone] = useState(
-    () => activePhone || loadSavedPhone()
+    () => activePhone || loadSavedShopPhone()
   );
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -54,12 +74,14 @@ export function MyOrdersPanel({ config, activePhone }: MyOrdersPanelProps) {
   }, [activePhone]);
 
   useEffect(() => {
+    if (externalOrders) return;
     const unsubscribe = subscribeLiveOrders((list) => {
-      setAllOrders(list);
+      setInternalOrders(list);
     });
     return () => unsubscribe();
-  }, []);
+  }, [externalOrders]);
 
+  const allOrders = externalOrders ?? internalOrders;
   const savedIds = loadSavedOrderIds();
   const normPhone = normalizeIdentifier(lookupPhone);
 
@@ -82,14 +104,14 @@ export function MyOrdersPanel({ config, activePhone }: MyOrdersPanelProps) {
   };
 
   return (
-    <section id="my-orders" className="scroll-mt-20 space-y-5">
+    <section id="my-orders" className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h2 className="text-2xl sm:text-3xl font-bold text-[#132B45]">
             My Wholesale Orders
           </h2>
           <p className="mt-1 text-sm text-[#4E657E]">
-            Check live delivery date &amp; time updates or cancel active orders.
+            Live delivery date &amp; time responses from K9 Dairy Delights.
           </p>
         </div>
 
@@ -109,15 +131,57 @@ export function MyOrdersPanel({ config, activePhone }: MyOrdersPanelProps) {
         </div>
       </div>
 
+      {/* Customer Push Notification Opt-in Banner */}
+      {onEnablePush && pushPermission !== 'unsupported' && (
+        <div className="rounded-2xl border border-[#D5E0EC] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-[#132B45]">
+            {pushPermission === 'granted' ? (
+              <BellRing className="w-4 h-4 text-[#166534] shrink-0" />
+            ) : (
+              <Bell className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+            )}
+            <span>
+              {pushPermission === 'granted'
+                ? 'Push alerts active — you will be notified as soon as Admin confirms your delivery time.'
+                : pushPermission === 'denied'
+                ? 'Browser notifications are blocked in your browser settings. Live updates still show here.'
+                : 'Turn on push notifications to get alerted when K9 Dairy responds to your order.'}
+            </span>
+          </div>
+
+          {pushPermission === 'default' && (
+            <button
+              type="button"
+              onClick={onEnablePush}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Enable Push Alerts
+            </button>
+          )}
+        </div>
+      )}
+
       {visibleOrders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-[#D5E0EC] p-10 text-center">
+        <div className="bg-white rounded-2xl border border-[#D5E0EC] p-10 text-center space-y-4">
           <Package className="w-8 h-8 mx-auto text-[#4E657E]/50" />
-          <p className="mt-3 text-sm font-medium text-[#132B45]">
-            No orders shown yet
-          </p>
-          <p className="mt-1 text-xs text-[#4E657E]">
-            Orders you place here (or matching your mobile number above) will appear with live delivery schedules.
-          </p>
+          <div>
+            <p className="text-sm font-medium text-[#132B45]">
+              No orders shown yet
+            </p>
+            <p className="mt-1 text-xs text-[#4E657E]">
+              Orders you place (or matching your mobile number above) will appear here with live delivery updates.
+            </p>
+          </div>
+          {onBackToCatalog && (
+            <button
+              type="button"
+              onClick={onBackToCatalog}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Go to Wholesale Catalog
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

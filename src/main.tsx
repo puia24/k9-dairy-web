@@ -1,5 +1,12 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { registerNotificationServiceWorker } from './lib/notifications.ts';
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    registerNotificationServiceWorker();
+  });
+}
 
 createRoot(document.getElementById('root')!).render(<App />);

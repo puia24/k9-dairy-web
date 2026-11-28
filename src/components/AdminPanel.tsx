@@ -1,6 +1,9 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  ArrowLeft,
+  Bell,
+  BellRing,
   CheckCircle2,
   ClipboardList,
   Phone,
@@ -10,6 +13,7 @@ import {
   Shield,
   CalendarClock,
   MessageCircle,
+  X,
   XCircle,
   Trash2,
   LogOut,
@@ -28,18 +32,20 @@ import {
 } from '../types';
 import {
   cancelOrderInFirestore,
-  loadCachedOrders,
   loadCachedTeamMembers,
   markOrderCashCollected,
   normalizeIdentifier,
   removeTeamMember,
   respondToOrderInFirestore,
   saveStoreConfigToFirestore,
-  subscribeLiveOrders,
   subscribeTeamMembers,
   updateOrderStatusInFirestore,
   upsertTeamMember,
 } from '../lib/firebase';
+import {
+  InAppNotification,
+  PushPermissionState,
+} from '../lib/notifications';
 import {
   DELIVERY_TIME_SLOTS,
   buildAdminScheduleWhatsAppUrl,
@@ -53,7 +59,14 @@ import { BrandLogo } from './BrandLogo';
 interface AdminPanelProps {
   currentMember: TeamMember;
   config: StoreConfig;
-  onExit: () => void;
+  orders: DairyOrder[];
+  ordersCloudSynced: boolean;
+  pushPermission: PushPermissionState;
+  inAppAlert: InAppNotification | null;
+  onEnablePush: () => void;
+  onDismissAlert: () => void;
+  onBack: () => void;
+  onLogout: () => void;
 }
 
 type AdminTab = 'orders' | 'upi_qr' | 'team' | 'settings';
@@ -68,7 +81,14 @@ type OrderFilter =
 export function AdminPanel({
   currentMember,
   config,
-  onExit,
+  orders,
+  ordersCloudSynced,
+  pushPermission,
+  inAppAlert,
+  onEnablePush,
+  onDismissAlert,
+  onBack,
+  onLogout,
 }: AdminPanelProps) {
   const role: AdminRole = currentMember.role;
   const isOwner = role === 'owner';
@@ -76,9 +96,7 @@ export function AdminPanel({
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
   const [filter, setFilter] = useState<OrderFilter>('all');
 
-  // Orders state
-  const [orders, setOrders] = useState<DairyOrder[]>(() => loadCachedOrders());
-  const [ordersCloudSynced, setOrdersCloudSynced] = useState(true);
+  // Order action state
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(
     null
@@ -114,17 +132,8 @@ export function AdminPanel({
   }, [config]);
 
   useEffect(() => {
-    const unsubOrders = subscribeLiveOrders(
-      (liveOrders, synced) => {
-        setOrders(liveOrders);
-        setOrdersCloudSynced(synced);
-      },
-      () => setOrdersCloudSynced(false)
-    );
     const unsubTeam = subscribeTeamMembers((list) => setTeamMembers(list));
-
     return () => {
-      unsubOrders();
       unsubTeam();
     };
   }, []);
@@ -317,11 +326,21 @@ export function AdminPanel({
     <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-[#132B45]">
       {/* Operations Top Bar */}
       <header className="sticky top-0 z-30 bg-white border-b border-[#D5E0EC]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <BrandLogo className="w-9 h-9 shrink-0" />
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to Storefront"
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#1D4B7A]" />
+              <span>Back</span>
+            </button>
+
+            <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
             <div className="min-w-0">
-              <h1 className="font-display text-xl font-bold text-[#132B45] truncate">
+              <h1 className="font-display text-lg sm:text-xl font-bold text-[#132B45] truncate">
                 K9 Dairy Operations
               </h1>
               <p className="text-xs text-[#4E657E] truncate">
@@ -389,20 +408,87 @@ export function AdminPanel({
 
             <button
               type="button"
-              onClick={onExit}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={onLogout}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-xs font-semibold text-[#4E657E] hover:text-[#991B1B] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Exit Admin
+              Log Out
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+        {/* Live New-Order Push Banner */}
+        {inAppAlert && inAppAlert.target === 'admin_orders' && (
+          <div
+            role="status"
+            className="rounded-2xl border border-[#E5DAC1] bg-[#FAF5E9] px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <BellRing className="w-4 h-4 text-[#1D4B7A] shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold text-[#132B45]">{inAppAlert.title}</p>
+                <p className="text-[#4E657E]">{inAppAlert.body}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 ml-auto">
+              {activeTab !== 'orders' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('orders');
+                    onDismissAlert();
+                  }}
+                  className="min-h-[34px] px-3 rounded-lg bg-[#1D4B7A] text-white text-xs font-semibold cursor-pointer"
+                >
+                  View Orders
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onDismissAlert}
+                aria-label="Dismiss notification"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#E5DAC1] bg-white text-[#4E657E] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* TAB 1: LIVE ORDERS */}
         {activeTab === 'orders' && (
           <div className="space-y-5">
+            {pushPermission !== 'unsupported' && (
+              <div className="rounded-2xl border border-[#D5E0EC] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs text-[#132B45]">
+                  {pushPermission === 'granted' ? (
+                    <BellRing className="w-4 h-4 text-[#166534] shrink-0" />
+                  ) : (
+                    <Bell className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                  )}
+                  <span>
+                    {pushPermission === 'granted'
+                      ? 'Push alerts active for Admin & Staff — new wholesale orders trigger instant alerts.'
+                      : pushPermission === 'denied'
+                      ? 'Browser notifications are blocked. Live alerts still show inside this panel.'
+                      : 'Enable push notifications to alert Admin & Staff immediately when a new order arrives.'}
+                  </span>
+                </div>
+
+                {pushPermission === 'default' && (
+                  <button
+                    type="button"
+                    onClick={onEnablePush}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Enable Push Alerts
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-3 gap-3">
               <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
                 <p className="text-xs text-[#4E657E]">Active Orders</p>
