@@ -500,16 +500,21 @@ async function startServer() {
             );
             await notifyCustomerOrderUpdate(order);
           } else {
-            const salesSnap = await getDoc(doc(db, 'salesRecords', body.orderId));
-            if (salesSnap.exists()) {
-              const order = normalizeOrder(
-                {
-                  ...(salesSnap.data() as Record<string, unknown>),
-                  status: 'delivered',
-                },
-                salesSnap.id
-              );
-              await notifyCustomerOrderUpdate(order);
+            const archiveSnap = await getDoc(doc(db, 'settings', 'salesArchive'));
+            if (archiveSnap.exists()) {
+              const records = (
+                archiveSnap.data() as {
+                  records?: Record<string, Record<string, unknown>>;
+                }
+              )?.records;
+              const rec = records?.[body.orderId];
+              if (rec) {
+                const order = normalizeOrder(
+                  { ...rec, status: 'delivered' },
+                  body.orderId
+                );
+                await notifyCustomerOrderUpdate(order);
+              }
             }
           }
         }

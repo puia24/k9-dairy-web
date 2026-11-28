@@ -1529,6 +1529,15 @@ export function AdminPanel({
                 </div>
               </div>
 
+              {orderActionError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-left break-words"
+                >
+                  {orderActionError}
+                </p>
+              )}
+
               {qrOrderContext && !qrOrderContext.cashCollected && (
                 <button
                   type="button"
