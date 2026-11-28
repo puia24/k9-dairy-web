@@ -86,6 +86,7 @@ export function MyOrdersPanel({
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const nextPhone = customerUser?.phone || activePhone;
@@ -96,9 +97,15 @@ export function MyOrdersPanel({
 
   useEffect(() => {
     if (externalOrders) return;
-    const unsubscribe = subscribeLiveOrders((list) => {
-      setInternalOrders(list);
-    });
+    const unsubscribe = subscribeLiveOrders(
+      (list) => {
+        setInternalOrders(list);
+        setActionError(null);
+      },
+      (errMessage) => {
+        setActionError(errMessage);
+      }
+    );
     return () => unsubscribe();
   }, [externalOrders]);
 
@@ -128,11 +135,15 @@ export function MyOrdersPanel({
 
   const handleCancelOrder = async (order: DairyOrder) => {
     setBusyId(order.orderId);
+    setActionError(null);
     try {
-      await cancelOrderInFirestore(
+      const res = await cancelOrderInFirestore(
         order.orderId,
         `${order.customerName} (Shopkeeper)`
       );
+      if (!res.cloudSaved && res.error) {
+        setActionError(res.error);
+      }
     } finally {
       setBusyId(null);
       setConfirmCancelId(null);
@@ -203,6 +214,15 @@ export function MyOrdersPanel({
             </button>
           )}
         </div>
+      )}
+
+      {actionError && (
+        <p
+          role="alert"
+          className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 break-words"
+        >
+          {actionError}
+        </p>
       )}
 
       {visibleOrders.length === 0 ? (

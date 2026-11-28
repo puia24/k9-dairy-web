@@ -27,8 +27,6 @@ import {
   saveAppSettings,
 } from './lib/appSettings';
 import {
-  loadCachedConfig,
-  loadCachedOrders,
   loadCustomerHiddenOrderIds,
   loadSavedCustomerUser,
   normalizeIdentifier,
@@ -81,7 +79,7 @@ function loadSavedTeamMember(): TeamMember | null {
 }
 
 export default function App() {
-  const [config, setConfig] = useState<StoreConfig>(() => loadCachedConfig());
+  const [config, setConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [quantities, setQuantities] =
     useState<Record<ProductId, number>>(EMPTY_QUANTITIES);
   const [heroImgError, setHeroImgError] = useState(false);
@@ -106,9 +104,12 @@ export default function App() {
     () => loadAppSettings().defaultTab
   );
 
-  // Centralized live orders & push notifications
-  const [orders, setOrders] = useState<DairyOrder[]>(() => loadCachedOrders());
-  const [ordersCloudSynced, setOrdersCloudSynced] = useState(true);
+  // Centralized live orders & cloud sync status
+  const [orders, setOrders] = useState<DairyOrder[]>([]);
+  const [ordersCloudSynced, setOrdersCloudSynced] = useState(false);
+  const [configCloudSynced, setConfigCloudSynced] = useState(false);
+  const [ordersSyncError, setOrdersSyncError] = useState<string | null>(null);
+  const [configSyncError, setConfigSyncError] = useState<string | null>(null);
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     getPushPermission()
   );
@@ -217,8 +218,12 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = subscribeStoreConfig(
-      (liveConfig) => {
+      (liveConfig, synced) => {
         setConfig(liveConfig);
+        setConfigCloudSynced(synced);
+        if (synced) {
+          setConfigSyncError(null);
+        }
         if (liveConfig.defaultTheme) {
           setAppSettings((prev) => {
             if (prev.hasCustomTheme || prev.theme === liveConfig.defaultTheme) {
@@ -234,7 +239,10 @@ export default function App() {
           });
         }
       },
-      () => {}
+      (errMessage) => {
+        setConfigCloudSynced(false);
+        setConfigSyncError(errMessage);
+      }
     );
     return () => unsubscribe();
   }, []);
@@ -263,6 +271,9 @@ export default function App() {
       (liveOrders, synced) => {
         setOrders(liveOrders);
         setOrdersCloudSynced(synced);
+        if (synced) {
+          setOrdersSyncError(null);
+        }
 
         const nextMap = new Map<string, DairyOrder>();
         for (const order of liveOrders) {
@@ -370,7 +381,10 @@ export default function App() {
 
         prevOrdersMapRef.current = nextMap;
       },
-      () => setOrdersCloudSynced(false)
+      (errMessage) => {
+        setOrdersCloudSynced(false);
+        setOrdersSyncError(errMessage);
+      }
     );
 
     return () => unsubscribe();
@@ -445,6 +459,8 @@ export default function App() {
           config={config}
           orders={orders}
           ordersCloudSynced={ordersCloudSynced}
+          configCloudSynced={configCloudSynced}
+          syncError={ordersSyncError || configSyncError}
           pushPermission={pushPermission}
           inAppAlert={inAppAlert}
           onEnablePush={handleEnablePush}

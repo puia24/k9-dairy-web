@@ -45,12 +45,22 @@ export const db = getFirestore(
 );
 export const auth = getAuth(app);
 
-const LOCAL_ORDERS_KEY = 'k9_dairy_orders_cache';
-const LOCAL_CONFIG_KEY = 'k9_dairy_store_config_cache';
 const LOCAL_USERS_KEY = 'k9_dairy_wholesale_users_cache';
 const LOCAL_TEAM_KEY = 'k9_dairy_team_members_cache';
 const SESSION_KEY = 'k9_dairy_active_session';
 const CUSTOMER_SESSION_KEY = 'k9_dairy_customer_session';
+
+export function formatFirebaseError(err: unknown, fallback = 'Firestore sync error'): string {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  const maybe = err as { code?: string; message?: string };
+  if (maybe.code && maybe.message) {
+    return maybe.message.includes(maybe.code)
+      ? maybe.message
+      : `${maybe.code}: ${maybe.message}`;
+  }
+  return maybe.message || fallback;
+}
 
 export const DEFAULT_OWNER_MEMBER: TeamMember = {
   id: 'owner-primary',
@@ -153,55 +163,33 @@ export function mergeStoreConfig(raw?: Partial<StoreConfig> | null): StoreConfig
   };
 }
 
-export function loadCachedConfig(): StoreConfig {
-  try {
-    const raw = localStorage.getItem(LOCAL_CONFIG_KEY);
-    if (!raw) return DEFAULT_STORE_CONFIG;
-    return mergeStoreConfig(JSON.parse(raw));
-  } catch {
-    return DEFAULT_STORE_CONFIG;
-  }
-}
-
-function saveCachedConfig(config: StoreConfig) {
-  try {
-    localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(config));
-  } catch {
-    // Ignore
-  }
-}
-
 export function subscribeStoreConfig(
   onUpdate: (config: StoreConfig, syncedFromCloud: boolean) => void,
-  onError?: (err: Error) => void
+  onError?: (errMessage: string) => void
 ): () => void {
   const ref = doc(db, 'settings', 'storeConfig');
-
-  getDoc(ref)
-    .then((snap) => {
-      if (!snap.exists()) {
-        setDoc(ref, {
-          ...DEFAULT_STORE_CONFIG,
-          updatedAt: new Date().toISOString(),
-        }).catch(() => {});
-      }
-    })
-    .catch(() => {});
 
   return onSnapshot(
     ref,
     (snap) => {
       if (snap.exists()) {
         const merged = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
-        saveCachedConfig(merged);
         onUpdate(merged, true);
       } else {
-        onUpdate(loadCachedConfig(), false);
+        setDoc(ref, {
+          ...DEFAULT_STORE_CONFIG,
+          updatedAt: new Date().toISOString(),
+        })
+          .then(() => {
+            onUpdate(DEFAULT_STORE_CONFIG, true);
+          })
+          .catch((err) => {
+            if (onError) onError(formatFirebaseError(err));
+          });
       }
     },
     (error) => {
-      onUpdate(loadCachedConfig(), false);
-      if (onError) onError(error);
+      if (onError) onError(formatFirebaseError(error));
     }
   );
 }
@@ -213,14 +201,13 @@ export async function saveStoreConfigToFirestore(
     ...config,
     updatedAt: new Date().toISOString(),
   };
-  saveCachedConfig(payload);
   try {
     await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
     return { cloudSaved: true };
   } catch (err) {
     return {
       cloudSaved: false,
-      error: err instanceof Error ? err.message : 'Unable to sync store settings to Firestore.',
+      error: formatFirebaseError(err, 'Unable to sync store settings to Firestore.'),
     };
   }
 }
@@ -228,30 +215,32 @@ export async function saveStoreConfigToFirestore(
 export async function updateProductStockInFirestore(
   stockUpdates: Partial<Record<import('../types').ProductId, number>>
 ): Promise<{ cloudSaved: boolean; error?: string }> {
-  let baseConfig = loadCachedConfig();
   try {
     const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
-    if (snap.exists()) {
-      baseConfig = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
-    }
-  } catch {
-    // Fallback to cached config
-  }
+    const baseConfig = snap.exists()
+      ? mergeStoreConfig(snap.data() as Partial<StoreConfig>)
+      : DEFAULT_STORE_CONFIG;
 
-  const nextProducts = { ...baseConfig.products };
-  for (const id of PRODUCT_ORDER) {
-    if (stockUpdates[id] !== undefined) {
-      nextProducts[id] = {
-        ...nextProducts[id],
-        stock: Math.max(0, Math.floor(Number(stockUpdates[id]) || 0)),
-      };
+    const nextProducts = { ...baseConfig.products };
+    for (const id of PRODUCT_ORDER) {
+      if (stockUpdates[id] !== undefined) {
+        nextProducts[id] = {
+          ...nextProducts[id],
+          stock: Math.max(0, Math.floor(Number(stockUpdates[id]) || 0)),
+        };
+      }
     }
-  }
 
-  return saveStoreConfigToFirestore({
-    ...baseConfig,
-    products: nextProducts,
-  });
+    return saveStoreConfigToFirestore({
+      ...baseConfig,
+      products: nextProducts,
+    });
+  } catch (err) {
+    return {
+      cloudSaved: false,
+      error: formatFirebaseError(err, 'Unable to update stock in Firestore.'),
+    };
+  }
 }
 
 async function adjustStockByOrderItems(
@@ -260,15 +249,10 @@ async function adjustStockByOrderItems(
 ) {
   if (!items || items.length === 0) return;
 
-  let baseConfig = loadCachedConfig();
-  try {
-    const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
-    if (snap.exists()) {
-      baseConfig = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
-    }
-  } catch {
-    // Fallback to cached config
-  }
+  const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
+  const baseConfig = snap.exists()
+    ? mergeStoreConfig(snap.data() as Partial<StoreConfig>)
+    : DEFAULT_STORE_CONFIG;
 
   const nextProducts = { ...baseConfig.products };
   for (const item of items) {
@@ -650,8 +634,6 @@ export async function authenticateTeamMember(
 
 // ---------------- Orders ----------------
 
-const LOCAL_UNSYNCED_ORDERS_KEY = 'k9_dairy_unsynced_orders';
-const LOCAL_DELETED_ORDERS_KEY = 'k9_dairy_deleted_orders';
 const CUSTOMER_HIDDEN_ORDERS_KEY = 'k9_dairy_customer_hidden_orders';
 
 export function loadCustomerHiddenOrderIds(): string[] {
@@ -676,54 +658,13 @@ export function hideOrderForCustomer(orderId: string) {
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, ms = 6000): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms = 8000): Promise<T> {
   return Promise.race([
     promise,
     new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error('Request timed out')), ms)
+      setTimeout(() => reject(new Error('Firestore request timed out')), ms)
     ),
   ]);
-}
-
-function loadOrderList(key: string): DairyOrder[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveOrderList(key: string, orders: DairyOrder[]) {
-  try {
-    localStorage.setItem(key, JSON.stringify(orders.slice(0, 250)));
-  } catch {
-    // Ignore
-  }
-}
-
-function loadDeletedOrderIds(): string[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_DELETED_ORDERS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function markOrderDeletedLocally(orderId: string) {
-  try {
-    const next = Array.from(
-      new Set([orderId, ...loadDeletedOrderIds()])
-    ).slice(0, 500);
-    localStorage.setItem(LOCAL_DELETED_ORDERS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore
-  }
 }
 
 function sortOrdersDesc(orders: DairyOrder[]): DairyOrder[] {
@@ -734,62 +675,17 @@ function sortOrdersDesc(orders: DairyOrder[]): DairyOrder[] {
   });
 }
 
-function upsertUnsyncedOrder(order: DairyOrder) {
-  const existing = loadOrderList(LOCAL_UNSYNCED_ORDERS_KEY).filter(
-    (o) => o.orderId !== order.orderId
-  );
-  saveOrderList(LOCAL_UNSYNCED_ORDERS_KEY, [order, ...existing]);
-}
-
-function removeUnsyncedOrder(orderId: string) {
-  const remaining = loadOrderList(LOCAL_UNSYNCED_ORDERS_KEY).filter(
-    (o) => o.orderId !== orderId
-  );
-  saveOrderList(LOCAL_UNSYNCED_ORDERS_KEY, remaining);
-}
-
-export function loadCachedOrders(): DairyOrder[] {
-  const deletedSet = new Set(loadDeletedOrderIds());
-  const cached = loadOrderList(LOCAL_ORDERS_KEY);
-  const unsynced = loadOrderList(LOCAL_UNSYNCED_ORDERS_KEY);
-  const mergedMap = new Map<string, DairyOrder>();
-
-  for (const o of cached) {
-    if (o?.orderId && !deletedSet.has(o.orderId)) {
-      mergedMap.set(o.orderId, o);
-    }
-  }
-  for (const o of unsynced) {
-    if (o?.orderId && !deletedSet.has(o.orderId)) {
-      mergedMap.set(o.orderId, o);
-    }
-  }
-
-  return sortOrdersDesc(Array.from(mergedMap.values()));
-}
-
-function saveCachedOrders(orders: DairyOrder[]) {
-  saveOrderList(LOCAL_ORDERS_KEY, sortOrdersDesc(orders));
-}
-
 export async function placeOrderInFirestore(
   order: DairyOrder
 ): Promise<{ cloudSaved: boolean; error?: string }> {
-  upsertUnsyncedOrder(order);
-  const existing = loadCachedOrders().filter((o) => o.orderId !== order.orderId);
-  saveCachedOrders([order, ...existing]);
-
   try {
     await withTimeout(setDoc(doc(db, 'orders', order.orderId), order));
-    removeUnsyncedOrder(order.orderId);
     adjustStockByOrderItems(order.items, 'deduct').catch(() => {});
     return { cloudSaved: true };
   } catch (err) {
-    adjustStockByOrderItems(order.items, 'deduct').catch(() => {});
     return {
       cloudSaved: false,
-      error:
-        err instanceof Error ? err.message : 'Unable to save order to Firestore.',
+      error: formatFirebaseError(err, 'Unable to save order to Firestore.'),
     };
   }
 }
@@ -853,11 +749,14 @@ function normalizeFirestoreOrder(
         const unitPrice = Number(it.unitPrice ?? 0) || 0;
         const lineTotal = Number(it.lineTotal ?? qty * unitPrice) || 0;
         return {
-          productId: (it.productId as DairyOrder['items'][number]['productId']) || 'sweet_dhoi',
+          productId:
+            (it.productId as DairyOrder['items'][number]['productId']) ||
+            'sweet_dhoi',
           name: String(it.name || 'Dairy Item'),
           quantity: qty,
           unitPrice,
-          regularUnitPrice: Number(it.regularUnitPrice ?? unitPrice) || unitPrice,
+          regularUnitPrice:
+            Number(it.regularUnitPrice ?? unitPrice) || unitPrice,
           lineTotal,
           bulkApplied: Boolean(it.bulkApplied),
         };
@@ -876,7 +775,8 @@ function normalizeFirestoreOrder(
     paymentMode: raw.paymentMode === 'UPI' ? 'UPI' : 'COD',
     items,
     totalCups: Number(raw.totalCups ?? computedCups) || computedCups,
-    subtotalRegular: Number(raw.subtotalRegular ?? computedTotal) || computedTotal,
+    subtotalRegular:
+      Number(raw.subtotalRegular ?? computedTotal) || computedTotal,
     bulkSavings: Number(raw.bulkSavings ?? 0) || 0,
     totalAmount: Number(raw.totalAmount ?? computedTotal) || computedTotal,
     status,
@@ -888,60 +788,20 @@ function normalizeFirestoreOrder(
 
 export function subscribeLiveOrders(
   onUpdate: (orders: DairyOrder[], syncedFromCloud: boolean) => void,
-  onError?: (err: Error) => void
+  onError?: (errMessage: string) => void
 ): () => void {
   const colRef = collection(db, 'orders');
   return onSnapshot(
     colRef,
     (snapshot) => {
-      const deletedSet = new Set(loadDeletedOrderIds());
-      const cloudMap = new Map<string, DairyOrder>();
-
-      for (const d of snapshot.docs) {
-        const normalized = normalizeFirestoreOrder(
-          d.data() as Record<string, unknown>,
-          d.id
-        );
-        if (deletedSet.has(normalized.orderId)) continue;
-        cloudMap.set(normalized.orderId, normalized);
-      }
-
-      // Preserve any locally created or locally modified orders not yet confirmed synced
-      const unsynced = loadOrderList(LOCAL_UNSYNCED_ORDERS_KEY);
-      const stillUnsynced: DairyOrder[] = [];
-      for (const localOrder of unsynced) {
-        if (!localOrder?.orderId || deletedSet.has(localOrder.orderId)) continue;
-        cloudMap.set(localOrder.orderId, localOrder);
-        stillUnsynced.push(localOrder);
-      }
-      saveOrderList(LOCAL_UNSYNCED_ORDERS_KEY, stillUnsynced);
-
-      const merged = sortOrdersDesc(Array.from(cloudMap.values()));
-      saveCachedOrders(merged);
-      onUpdate(merged, true);
+      const cloudOrders = snapshot.docs.map((d) =>
+        normalizeFirestoreOrder(d.data() as Record<string, unknown>, d.id)
+      );
+      onUpdate(sortOrdersDesc(cloudOrders), true);
     },
     (error) => {
-      onUpdate(loadCachedOrders(), false);
-      if (onError) onError(error);
+      if (onError) onError(formatFirebaseError(error));
     }
-  );
-}
-
-export function subscribeShopkeeperOrders(
-  user: WholesaleUser,
-  onUpdate: (orders: DairyOrder[], syncedFromCloud: boolean) => void
-): () => void {
-  const filterForUser = (all: DairyOrder[]) => {
-    const normPhone = normalizeIdentifier(user.phone);
-    return all.filter(
-      (o) =>
-        o.userId === user.id || normalizeIdentifier(o.phone) === normPhone
-    );
-  };
-
-  return subscribeLiveOrders(
-    (all, synced) => onUpdate(filterForUser(all), synced),
-    () => onUpdate(filterForUser(loadCachedOrders()), false)
   );
 }
 
@@ -954,22 +814,6 @@ export async function respondToOrderInFirestore(
   }
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
-  const cached = loadCachedOrders().map((o) =>
-    o.orderId === orderId
-      ? {
-          ...o,
-          status: 'confirmed' as const,
-          scheduledDeliveryDate: payload.scheduledDeliveryDate,
-          scheduledDeliveryTime: payload.scheduledDeliveryTime,
-          respondedBy: payload.respondedBy,
-          respondedAt: now,
-        }
-      : o
-  );
-  saveCachedOrders(cached);
-  const updatedOrder = cached.find((o) => o.orderId === orderId);
-  if (updatedOrder) upsertUnsyncedOrder(updatedOrder);
-
   try {
     await withTimeout(
       updateDoc(doc(db, 'orders', orderId), {
@@ -980,15 +824,11 @@ export async function respondToOrderInFirestore(
         respondedAt: now,
       })
     );
-    removeUnsyncedOrder(orderId);
     return { cloudSaved: true };
   } catch (err) {
     return {
       cloudSaved: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Unable to save delivery schedule.',
+      error: formatFirebaseError(err, 'Unable to save delivery schedule.'),
     };
   }
 }
@@ -998,34 +838,23 @@ export async function cancelOrderInFirestore(
   cancelledBy: string
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
-  const prevOrder = loadCachedOrders().find((o) => o.orderId === orderId);
-  const shouldRestoreStock =
-    prevOrder &&
-    (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
-
-  const cached = loadCachedOrders().map((o) =>
-    o.orderId === orderId
-      ? {
-          ...o,
-          status: 'cancelled' as const,
-          cancelledBy,
-          cancelledAt: now,
-        }
-      : o
-  );
-  saveCachedOrders(cached);
-  const updatedOrder = cached.find((o) => o.orderId === orderId);
-  if (updatedOrder) upsertUnsyncedOrder(updatedOrder);
-
   try {
+    const orderRef = doc(db, 'orders', orderId);
+    const snap = await withTimeout(getDoc(orderRef));
+    const prevOrder = snap.exists()
+      ? normalizeFirestoreOrder(snap.data() as Record<string, unknown>, snap.id)
+      : null;
+    const shouldRestoreStock =
+      prevOrder &&
+      (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
+
     await withTimeout(
-      updateDoc(doc(db, 'orders', orderId), {
+      updateDoc(orderRef, {
         status: 'cancelled',
         cancelledBy,
         cancelledAt: now,
       })
     );
-    removeUnsyncedOrder(orderId);
     if (shouldRestoreStock && prevOrder) {
       adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
     }
@@ -1033,7 +862,7 @@ export async function cancelOrderInFirestore(
   } catch (err) {
     return {
       cloudSaved: false,
-      error: err instanceof Error ? err.message : 'Unable to cancel order.',
+      error: formatFirebaseError(err, 'Unable to cancel order.'),
     };
   }
 }
@@ -1044,22 +873,6 @@ export async function markOrderCashCollected(
   role: 'owner' | 'staff'
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
-  const cached = loadCachedOrders().map((o) =>
-    o.orderId === orderId
-      ? {
-          ...o,
-          cashCollected: true,
-          cashCollectedBy: collectorLabel,
-          cashCollectedRole: role,
-          cashCollectedAt: now,
-          status: 'delivered' as const,
-        }
-      : o
-  );
-  saveCachedOrders(cached);
-  const updatedOrder = cached.find((o) => o.orderId === orderId);
-  if (updatedOrder) upsertUnsyncedOrder(updatedOrder);
-
   try {
     await withTimeout(
       updateDoc(doc(db, 'orders', orderId), {
@@ -1070,15 +883,11 @@ export async function markOrderCashCollected(
         status: 'delivered',
       })
     );
-    removeUnsyncedOrder(orderId);
     return { cloudSaved: true };
   } catch (err) {
     return {
       cloudSaved: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Unable to update order in Firestore.',
+      error: formatFirebaseError(err, 'Unable to update order in Firestore.'),
     };
   }
 }
@@ -1087,24 +896,13 @@ export async function updateOrderStatusInFirestore(
   orderId: string,
   status: 'pending' | 'confirmed' | 'delivered' | 'cancelled'
 ): Promise<{ cloudSaved: boolean; error?: string }> {
-  const cached = loadCachedOrders().map((o) =>
-    o.orderId === orderId ? { ...o, status } : o
-  );
-  saveCachedOrders(cached);
-  const updatedOrder = cached.find((o) => o.orderId === orderId);
-  if (updatedOrder) upsertUnsyncedOrder(updatedOrder);
-
   try {
     await withTimeout(updateDoc(doc(db, 'orders', orderId), { status }));
-    removeUnsyncedOrder(orderId);
     return { cloudSaved: true };
   } catch (err) {
     return {
       cloudSaved: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Unable to update status in Firestore.',
+      error: formatFirebaseError(err, 'Unable to update status in Firestore.'),
     };
   }
 }
@@ -1112,32 +910,25 @@ export async function updateOrderStatusInFirestore(
 export async function deleteOrderFromFirestore(
   orderId: string
 ): Promise<{ cloudDeleted: boolean; error?: string }> {
-  const prevOrder = loadCachedOrders().find((o) => o.orderId === orderId);
-  const shouldRestoreStock =
-    prevOrder &&
-    (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
-
-  markOrderDeletedLocally(orderId);
-  removeUnsyncedOrder(orderId);
-  const remaining = loadCachedOrders().filter((o) => o.orderId !== orderId);
-  saveCachedOrders(remaining);
-
   try {
-    await withTimeout(deleteDoc(doc(db, 'orders', orderId)));
+    const orderRef = doc(db, 'orders', orderId);
+    const snap = await withTimeout(getDoc(orderRef));
+    const prevOrder = snap.exists()
+      ? normalizeFirestoreOrder(snap.data() as Record<string, unknown>, snap.id)
+      : null;
+    const shouldRestoreStock =
+      prevOrder &&
+      (prevOrder.status === 'pending' || prevOrder.status === 'confirmed');
+
+    await withTimeout(deleteDoc(orderRef));
     if (shouldRestoreStock && prevOrder) {
       adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
     }
     return { cloudDeleted: true };
   } catch (err) {
-    if (shouldRestoreStock && prevOrder) {
-      adjustStockByOrderItems(prevOrder.items, 'restore').catch(() => {});
-    }
     return {
       cloudDeleted: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Removed locally; unable to delete order from Firestore.',
+      error: formatFirebaseError(err, 'Unable to delete order from Firestore.'),
     };
   }
 }

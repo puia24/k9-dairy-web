@@ -119,7 +119,6 @@ export function CheckoutPanel({
   const [placedOrder, setPlacedOrder] = useState<DairyOrder | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
   const handleQuickLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -220,10 +219,11 @@ export function CheckoutPanel({
     };
 
     const res = await placeOrderInFirestore(newOrder);
-    if (!res.cloudSaved && res.error) {
-      setSyncWarning(
-        'Saved locally on this device; Firestore cloud sync returned a permission or network notice.'
+    if (!res.cloudSaved) {
+      setFormError(
+        res.error || 'Unable to place order in Firebase Firestore.'
       );
+      return;
     }
 
     recordLocalOrderId(orderId);
@@ -237,7 +237,6 @@ export function CheckoutPanel({
   const handleLoggedInOrderSubmit = async () => {
     if (!customerUser) return;
     setFormError(null);
-    setSyncWarning(null);
 
     if (!config.isStoreOpen) {
       setFormError(
@@ -259,7 +258,6 @@ export function CheckoutPanel({
   const handleGuestRegisterAndSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    setSyncWarning(null);
 
     if (!config.isStoreOpen) {
       setFormError(
@@ -316,22 +314,26 @@ export function CheckoutPanel({
 
   const handleCancelJustPlaced = async () => {
     if (!placedOrder) return;
+    setFormError(null);
     setCancelling(true);
-    await cancelOrderInFirestore(
+    const res = await cancelOrderInFirestore(
       placedOrder.orderId,
       `${placedOrder.customerName} (Shopkeeper)`
     );
+    setCancelling(false);
+    setConfirmCancel(false);
+    if (!res.cloudSaved) {
+      setFormError(res.error || 'Unable to cancel order in Firestore.');
+      return;
+    }
     setPlacedOrder((prev) =>
       prev ? { ...prev, status: 'cancelled' } : null
     );
-    setCancelling(false);
-    setConfirmCancel(false);
   };
 
   const handleStartNewOrder = () => {
     setPlacedOrder(null);
     setFormError(null);
-    setSyncWarning(null);
     setConfirmCancel(false);
   };
 
@@ -372,9 +374,12 @@ export function CheckoutPanel({
             </div>
           </div>
 
-          {syncWarning && (
-            <p className="mt-4 text-xs text-[#1D4B7A] bg-[#F6F9FC] border border-[#D5E0EC] rounded-xl px-4 py-3">
-              {syncWarning}
+          {formError && (
+            <p
+              role="alert"
+              className="mt-4 text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3"
+            >
+              {formError}
             </p>
           )}
 

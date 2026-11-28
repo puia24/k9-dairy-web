@@ -74,6 +74,8 @@ interface AdminPanelProps {
   config: StoreConfig;
   orders: DairyOrder[];
   ordersCloudSynced: boolean;
+  configCloudSynced: boolean;
+  syncError: string | null;
   pushPermission: PushPermissionState;
   inAppAlert: InAppNotification | null;
   onEnablePush: () => void;
@@ -97,6 +99,8 @@ export function AdminPanel({
   config,
   orders,
   ordersCloudSynced,
+  configCloudSynced,
+  syncError,
   pushPermission,
   inAppAlert,
   onEnablePush,
@@ -113,6 +117,7 @@ export function AdminPanel({
 
   // Order action state
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [orderActionError, setOrderActionError] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(
     null
   );
@@ -158,12 +163,18 @@ export function AdminPanel({
     rasmalai: config.products.rasmalai.stock,
   });
   const [savingStock, setSavingStock] = useState(false);
-  const [stockFeedback, setStockFeedback] = useState<string | null>(null);
+  const [stockFeedback, setStockFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   // Settings form state
   const [draftConfig, setDraftConfig] = useState<StoreConfig>(config);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+  const [settingsFeedback, setSettingsFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   useEffect(() => {
     setDraftConfig(config);
@@ -211,12 +222,16 @@ export function AdminPanel({
       DELIVERY_TIME_SLOTS[0];
 
     setBusyOrderId(order.orderId);
+    setOrderActionError(null);
     try {
-      await respondToOrderInFirestore(order.orderId, {
+      const res = await respondToOrderInFirestore(order.orderId, {
         scheduledDeliveryDate: chosenDate,
         scheduledDeliveryTime: chosenTime,
         respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
       });
+      if (!res.cloudSaved && res.error) {
+        setOrderActionError(res.error);
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -224,12 +239,17 @@ export function AdminPanel({
 
   const handleMarkCashCollected = async (order: DairyOrder) => {
     setBusyOrderId(order.orderId);
+    setOrderActionError(null);
     try {
-      await markOrderCashCollected(
+      const res = await markOrderCashCollected(
         order.orderId,
         `${currentMember.name} (${isOwner ? 'Owner' : 'Staff'})`,
         role
       );
+      if (!res.cloudSaved && res.error) {
+        setOrderActionError(res.error);
+        return;
+      }
       if (qrOrderContext?.orderId === order.orderId) {
         setQrOrderContext(null);
         setQrAmount('');
@@ -241,8 +261,12 @@ export function AdminPanel({
 
   const handleMarkDelivered = async (orderId: string) => {
     setBusyOrderId(orderId);
+    setOrderActionError(null);
     try {
-      await updateOrderStatusInFirestore(orderId, 'delivered');
+      const res = await updateOrderStatusInFirestore(orderId, 'delivered');
+      if (!res.cloudSaved && res.error) {
+        setOrderActionError(res.error);
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -250,11 +274,15 @@ export function AdminPanel({
 
   const handleCancelOrder = async (orderId: string) => {
     setBusyOrderId(orderId);
+    setOrderActionError(null);
     try {
-      await cancelOrderInFirestore(
+      const res = await cancelOrderInFirestore(
         orderId,
         `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`
       );
+      if (!res.cloudSaved && res.error) {
+        setOrderActionError(res.error);
+      }
     } finally {
       setBusyOrderId(null);
       setConfirmCancelOrderId(null);
@@ -263,8 +291,13 @@ export function AdminPanel({
 
   const handleDeleteOrder = async (orderId: string) => {
     setBusyOrderId(orderId);
+    setOrderActionError(null);
     try {
-      await deleteOrderFromFirestore(orderId);
+      const res = await deleteOrderFromFirestore(orderId);
+      if (!res.cloudDeleted && res.error) {
+        setOrderActionError(res.error);
+        return;
+      }
       if (qrOrderContext?.orderId === orderId) {
         setQrOrderContext(null);
         setQrAmount('');
@@ -341,8 +374,11 @@ export function AdminPanel({
     setSavingSettings(false);
     setSettingsFeedback(
       result.cloudSaved
-        ? 'Store settings synced to Firestore.'
-        : `Saved locally; Firestore sync notice: ${result.error}`
+        ? { text: 'Store settings synced to Firestore.', isError: false }
+        : {
+            text: result.error || 'Unable to sync store settings to Firestore.',
+            isError: true,
+          }
     );
   };
 
@@ -356,8 +392,11 @@ export function AdminPanel({
     setSavingStock(false);
     setStockFeedback(
       res.cloudSaved
-        ? 'Live item stock updated in Firestore.'
-        : `Saved locally; Firestore sync notice: ${res.error}`
+        ? { text: 'Live item stock updated in Firestore.', isError: false }
+        : {
+            text: res.error || 'Unable to update stock in Firestore.',
+            isError: true,
+          }
     );
   };
 
@@ -472,13 +511,50 @@ export function AdminPanel({
 
               <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
               <div className="min-w-0">
-                <h1 className="font-display text-base sm:text-xl font-bold text-[#132B45] truncate">
-                  K9 Dairy Operations
-                </h1>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-base sm:text-xl font-bold text-[#132B45] truncate">
+                    K9 Dairy Operations
+                  </h1>
+
+                  <span
+                    role="status"
+                    title={
+                      syncError ||
+                      (ordersCloudSynced && configCloudSynced
+                        ? 'Connected to Firestore real-time sync'
+                        : 'Connecting to Firestore')
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold max-w-full break-words ${
+                      syncError
+                        ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                        : ordersCloudSynced && configCloudSynced
+                        ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#166534]'
+                        : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#4E657E]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        syncError
+                          ? 'bg-[#DC2626]'
+                          : ordersCloudSynced && configCloudSynced
+                          ? 'bg-[#16A34A]'
+                          : 'bg-[#64748B]'
+                      }`}
+                    />
+                    <span className="break-all sm:break-words">
+                      {syncError
+                        ? syncError
+                        : ordersCloudSynced && configCloudSynced
+                        ? 'Cloud Sync: Connected'
+                        : 'Cloud Sync: Connecting...'}
+                    </span>
+                  </span>
+                </div>
+
                 <p className="text-[11px] sm:text-xs text-[#4E657E] truncate">
                   {currentMember.name} ·{' '}
-                  {isOwner ? 'Admin (Owner)' : 'Delivery Staff'} ·{' '}
-                  {ordersCloudSynced ? 'Live sync' : 'Offline cache'}
+                  {isOwner ? 'Admin (Owner)' : 'Delivery Staff'}
                 </p>
               </div>
             </div>
@@ -618,6 +694,15 @@ export function AdminPanel({
         {/* TAB 1: LIVE ORDERS */}
         {activeTab === 'orders' && (
           <div className="space-y-5">
+            {orderActionError && (
+              <p
+                role="alert"
+                className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 break-words"
+              >
+                {orderActionError}
+              </p>
+            )}
+
             {pushPermission !== 'unsupported' && (
               <div className="rounded-2xl border border-[#D5E0EC] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-xs text-[#132B45]">
@@ -1229,8 +1314,15 @@ export function AdminPanel({
             </div>
 
             {stockFeedback && (
-              <p className="text-xs font-medium text-[#166534] bg-white border border-[#D5E0EC] rounded-xl px-4 py-3">
-                {stockFeedback}
+              <p
+                role={stockFeedback.isError ? 'alert' : 'status'}
+                className={`text-xs font-medium rounded-xl px-4 py-3 border break-words ${
+                  stockFeedback.isError
+                    ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                    : 'text-[#166534] bg-white border-[#D5E0EC]'
+                }`}
+              >
+                {stockFeedback.text}
               </p>
             )}
 
@@ -1608,8 +1700,16 @@ export function AdminPanel({
                       setSavingSettings(false);
                       setSettingsFeedback(
                         result.cloudSaved
-                          ? 'Default store theme updated in Firestore.'
-                          : 'Default store theme saved locally.'
+                          ? {
+                              text: 'Default store theme updated in Firestore.',
+                              isError: false,
+                            }
+                          : {
+                              text:
+                                result.error ||
+                                'Unable to update default store theme in Firestore.',
+                              isError: true,
+                            }
                       );
                     }}
                     className="w-full sm:w-72 min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-medium text-[#132B45]"
@@ -1650,8 +1750,18 @@ export function AdminPanel({
                   setSavingSettings(false);
                   setSettingsFeedback(
                     result.cloudSaved
-                      ? `Store is now ${nextConfig.isStoreOpen ? 'OPEN' : 'CLOSED'} (synced).`
-                      : `Store is now ${nextConfig.isStoreOpen ? 'OPEN' : 'CLOSED'} (saved locally).`
+                      ? {
+                          text: `Store is now ${
+                            nextConfig.isStoreOpen ? 'OPEN' : 'CLOSED'
+                          } (synced).`,
+                          isError: false,
+                        }
+                      : {
+                          text:
+                            result.error ||
+                            'Unable to update store status in Firestore.',
+                          isError: true,
+                        }
                   );
                 }}
                 className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:bg-[#CBD5E1] disabled:text-[#475569] whitespace-nowrap ${
@@ -1808,8 +1918,15 @@ export function AdminPanel({
             </div>
 
             {settingsFeedback && (
-              <p className="text-xs font-medium text-[#166534] bg-white border border-[#D5E0EC] rounded-xl px-4 py-3">
-                {settingsFeedback}
+              <p
+                role={settingsFeedback.isError ? 'alert' : 'status'}
+                className={`text-xs font-medium rounded-xl px-4 py-3 border break-words ${
+                  settingsFeedback.isError
+                    ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                    : 'text-[#166534] bg-white border-[#D5E0EC]'
+                }`}
+              >
+                {settingsFeedback.text}
               </p>
             )}
 
