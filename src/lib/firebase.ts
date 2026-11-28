@@ -1,14 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, isSupported, Analytics } from 'firebase/analytics';
 import {
-  getAuth,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInAnonymously,
-  signInWithPopup,
-  signOut as firebaseSignOut,
-} from 'firebase/auth';
-import {
   getFirestore,
   collection,
   doc,
@@ -41,7 +33,6 @@ const firebaseConfig = {
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app);
-export const auth = getAuth(app);
 export let analytics: Analytics | null = null;
 if (typeof window !== 'undefined') {
   isSupported()
@@ -51,41 +42,6 @@ if (typeof window !== 'undefined') {
       }
     })
     .catch(() => {});
-}
-
-let authInitPromise: Promise<void> | null = null;
-
-async function waitForAuthState(): Promise<void> {
-  if (typeof auth.authStateReady === 'function') {
-    await auth.authStateReady();
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const unsub = onAuthStateChanged(auth, () => {
-      unsub();
-      resolve();
-    });
-  });
-}
-
-export function ensureFirebaseAuth(): Promise<void> {
-  if (auth.currentUser) {
-    return Promise.resolve();
-  }
-  if (!authInitPromise) {
-    authInitPromise = (async () => {
-      try {
-        await waitForAuthState();
-        if (!auth.currentUser) {
-          await signInAnonymously(auth);
-        }
-      } catch (err) {
-        authInitPromise = null;
-        throw err;
-      }
-    })();
-  }
-  return authInitPromise;
 }
 
 const LOCAL_USERS_KEY = 'k9_dairy_wholesale_users_cache';
@@ -146,15 +102,6 @@ export function saveSession(session: AuthSession | null) {
   }
 }
 
-export async function signOutAll() {
-  saveSession(null);
-  try {
-    await firebaseSignOut(auth);
-  } catch {
-    // Ignore if not signed into Firebase Auth popup
-  }
-}
-
 export function loadSavedCustomerUser(): WholesaleUser | null {
   try {
     const raw = localStorage.getItem(CUSTOMER_SESSION_KEY);
@@ -210,49 +157,31 @@ export function subscribeStoreConfig(
   onUpdate: (config: StoreConfig, syncedFromCloud: boolean) => void,
   onError?: (errMessage: string) => void
 ): () => void {
-  let unsubscribeSnapshot: (() => void) | null = null;
-  let cancelled = false;
+  const ref = doc(db, 'settings', 'storeConfig');
 
-  ensureFirebaseAuth()
-    .then(() => {
-      if (cancelled) return;
-      const ref = doc(db, 'settings', 'storeConfig');
-      unsubscribeSnapshot = onSnapshot(
-        ref,
-        (snap) => {
-          if (snap.exists()) {
-            const merged = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
-            onUpdate(merged, true);
-          } else {
-            setDoc(ref, {
-              ...DEFAULT_STORE_CONFIG,
-              updatedAt: new Date().toISOString(),
-            })
-              .then(() => {
-                onUpdate(DEFAULT_STORE_CONFIG, true);
-              })
-              .catch((err) => {
-                if (onError) onError(formatFirebaseError(err));
-              });
-          }
-        },
-        (error) => {
-          if (onError) onError(formatFirebaseError(error));
-        }
-      );
-    })
-    .catch((err) => {
-      if (!cancelled && onError) {
-        onError(formatFirebaseError(err, 'Firebase anonymous authentication failed.'));
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        const merged = mergeStoreConfig(snap.data() as Partial<StoreConfig>);
+        onUpdate(merged, true);
+      } else {
+        setDoc(ref, {
+          ...DEFAULT_STORE_CONFIG,
+          updatedAt: new Date().toISOString(),
+        })
+          .then(() => {
+            onUpdate(DEFAULT_STORE_CONFIG, true);
+          })
+          .catch((err) => {
+            if (onError) onError(formatFirebaseError(err));
+          });
       }
-    });
-
-  return () => {
-    cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+    },
+    (error) => {
+      if (onError) onError(formatFirebaseError(error));
     }
-  };
+  );
 }
 
 export async function saveStoreConfigToFirestore(
@@ -263,7 +192,6 @@ export async function saveStoreConfigToFirestore(
     updatedAt: new Date().toISOString(),
   };
   try {
-    await ensureFirebaseAuth();
     await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
     return { cloudSaved: true };
   } catch (err) {
@@ -278,7 +206,6 @@ export async function updateProductStockInFirestore(
   stockUpdates: Partial<Record<import('../types').ProductId, number>>
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   try {
-    await ensureFirebaseAuth();
     const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
     const baseConfig = snap.exists()
       ? mergeStoreConfig(snap.data() as Partial<StoreConfig>)
@@ -359,40 +286,20 @@ export function subscribeWholesaleUsers(
   onUpdate: (users: WholesaleUser[], synced: boolean) => void,
   onError?: (err: Error) => void
 ): () => void {
-  let unsubscribeSnapshot: (() => void) | null = null;
-  let cancelled = false;
-
-  ensureFirebaseAuth()
-    .then(() => {
-      if (cancelled) return;
-      unsubscribeSnapshot = onSnapshot(
-        collection(db, 'wholesaleUsers'),
-        (snap) => {
-          const list = snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Partial<WholesaleUser>) }) as WholesaleUser)
-            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          saveCachedWholesaleUsers(list);
-          onUpdate(list, true);
-        },
-        (err) => {
-          onUpdate(loadCachedWholesaleUsers(), false);
-          if (onError) onError(err);
-        }
-      );
-    })
-    .catch((err) => {
-      if (!cancelled) {
-        onUpdate(loadCachedWholesaleUsers(), false);
-        if (onError) onError(err instanceof Error ? err : new Error(formatFirebaseError(err)));
-      }
-    });
-
-  return () => {
-    cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+  return onSnapshot(
+    collection(db, 'wholesaleUsers'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Partial<WholesaleUser>) }) as WholesaleUser)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      saveCachedWholesaleUsers(list);
+      onUpdate(list, true);
+    },
+    (err) => {
+      onUpdate(loadCachedWholesaleUsers(), false);
+      if (onError) onError(err);
     }
-  };
+  );
 }
 
 export async function upsertWholesaleUser(
@@ -402,7 +309,6 @@ export async function upsertWholesaleUser(
   saveCachedWholesaleUsers([user, ...existing]);
 
   try {
-    await ensureFirebaseAuth();
     await setDoc(doc(db, 'wholesaleUsers', user.id), user, { merge: true });
     return { cloudSaved: true };
   } catch (err) {
@@ -417,7 +323,6 @@ export async function removeWholesaleUser(userId: string): Promise<void> {
   const remaining = loadCachedWholesaleUsers().filter((u) => u.id !== userId);
   saveCachedWholesaleUsers(remaining);
   try {
-    await ensureFirebaseAuth();
     await deleteDoc(doc(db, 'wholesaleUsers', userId));
   } catch {
     // Ignore if offline
@@ -426,7 +331,6 @@ export async function removeWholesaleUser(userId: string): Promise<void> {
 
 async function fetchAllWholesaleUsers(): Promise<WholesaleUser[]> {
   try {
-    await ensureFirebaseAuth();
     const snap = await getDocs(collection(db, 'wholesaleUsers'));
     const list = snap.docs.map((d) => d.data() as WholesaleUser);
     saveCachedWholesaleUsers(list);
@@ -535,58 +439,6 @@ export async function authenticateWholesaleUser(
   return { ok: true, user: userRecord };
 }
 
-export async function authenticateWholesaleWithGoogle(): Promise<{
-  ok: boolean;
-  user?: WholesaleUser;
-  message?: string;
-}> {
-  try {
-    const provider = new GoogleAuthProvider();
-    const result = await signInWithPopup(auth, provider);
-    const email = result.user.email?.toLowerCase();
-    if (!email) {
-      return { ok: false, message: 'No email returned from Google account.' };
-    }
-
-    const users = await fetchAllWholesaleUsers();
-    const match = users.find(
-      (u) => u.email && normalizeIdentifier(u.email) === email
-    );
-
-    if (match && match.status === 'blocked') {
-      await firebaseSignOut(auth).catch(() => {});
-      return {
-        ok: false,
-        message: 'Your wholesale access has been disabled by Admin.',
-      };
-    }
-
-    const now = new Date().toISOString();
-    const userRecord: WholesaleUser = match || {
-      id: `shop-${email.replace(/[^a-z0-9]/g, '_')}`,
-      shopName: result.user.displayName || 'Wholesale Shop',
-      ownerName: result.user.displayName || 'Shopkeeper',
-      phone: result.user.phoneNumber || '',
-      email,
-      address: '',
-      status: 'approved',
-      createdAt: now,
-      approvedAt: now,
-    };
-
-    await upsertWholesaleUser(userRecord);
-    return { ok: true, user: userRecord };
-  } catch (err) {
-    return {
-      ok: false,
-      message:
-        err instanceof Error
-          ? err.message
-          : 'Google sign-in unavailable. Use the Shop Sign In form.',
-    };
-  }
-}
-
 // ---------------- Team Members (Admins & Staff) ----------------
 
 export function loadCachedTeamMembers(): TeamMember[] {
@@ -614,53 +466,33 @@ export function subscribeTeamMembers(
   onUpdate: (members: TeamMember[], synced: boolean) => void,
   onError?: (err: Error) => void
 ): () => void {
-  let unsubscribeSnapshot: (() => void) | null = null;
-  let cancelled = false;
-
-  ensureFirebaseAuth()
-    .then(() => {
-      if (cancelled) return;
-      // Seed primary owner if collection is empty
-      getDocs(collection(db, 'teamMembers'))
-        .then((snap) => {
-          if (snap.empty) {
-            setDoc(
-              doc(db, 'teamMembers', DEFAULT_OWNER_MEMBER.id),
-              DEFAULT_OWNER_MEMBER
-            ).catch(() => {});
-          }
-        })
-        .catch(() => {});
-
-      unsubscribeSnapshot = onSnapshot(
-        collection(db, 'teamMembers'),
-        (snap) => {
-          const list = snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Partial<TeamMember>) }) as TeamMember)
-            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          const finalList = list.length > 0 ? list : [DEFAULT_OWNER_MEMBER];
-          saveCachedTeamMembers(finalList);
-          onUpdate(finalList, true);
-        },
-        (err) => {
-          onUpdate(loadCachedTeamMembers(), false);
-          if (onError) onError(err);
-        }
-      );
-    })
-    .catch((err) => {
-      if (!cancelled) {
-        onUpdate(loadCachedTeamMembers(), false);
-        if (onError) onError(err instanceof Error ? err : new Error(formatFirebaseError(err)));
+  // Seed primary owner if collection is empty
+  getDocs(collection(db, 'teamMembers'))
+    .then((snap) => {
+      if (snap.empty) {
+        setDoc(
+          doc(db, 'teamMembers', DEFAULT_OWNER_MEMBER.id),
+          DEFAULT_OWNER_MEMBER
+        ).catch(() => {});
       }
-    });
+    })
+    .catch(() => {});
 
-  return () => {
-    cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+  return onSnapshot(
+    collection(db, 'teamMembers'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Partial<TeamMember>) }) as TeamMember)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const finalList = list.length > 0 ? list : [DEFAULT_OWNER_MEMBER];
+      saveCachedTeamMembers(finalList);
+      onUpdate(finalList, true);
+    },
+    (err) => {
+      onUpdate(loadCachedTeamMembers(), false);
+      if (onError) onError(err);
     }
-  };
+  );
 }
 
 export async function upsertTeamMember(
@@ -670,7 +502,6 @@ export async function upsertTeamMember(
   saveCachedTeamMembers([member, ...existing]);
 
   try {
-    await ensureFirebaseAuth();
     await setDoc(doc(db, 'teamMembers', member.id), member, { merge: true });
     return { cloudSaved: true };
   } catch (err) {
@@ -685,7 +516,6 @@ export async function removeTeamMember(memberId: string): Promise<void> {
   const remaining = loadCachedTeamMembers().filter((m) => m.id !== memberId);
   saveCachedTeamMembers(remaining);
   try {
-    await ensureFirebaseAuth();
     await deleteDoc(doc(db, 'teamMembers', memberId));
   } catch {
     // Ignore
@@ -703,7 +533,6 @@ export async function authenticateTeamMember(
 
   let members: TeamMember[] = loadCachedTeamMembers();
   try {
-    await ensureFirebaseAuth();
     const snap = await getDocs(collection(db, 'teamMembers'));
     if (!snap.empty) {
       members = snap.docs.map((d) => d.data() as TeamMember);
@@ -788,7 +617,6 @@ export async function placeOrderInFirestore(
   order: DairyOrder
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   try {
-    await ensureFirebaseAuth();
     await withTimeout(setDoc(doc(db, 'orders', order.orderId), order));
     adjustStockByOrderItems(order.items, 'deduct').catch(() => {});
     return { cloudSaved: true };
@@ -900,38 +728,19 @@ export function subscribeLiveOrders(
   onUpdate: (orders: DairyOrder[], syncedFromCloud: boolean) => void,
   onError?: (errMessage: string) => void
 ): () => void {
-  let unsubscribeSnapshot: (() => void) | null = null;
-  let cancelled = false;
-
-  ensureFirebaseAuth()
-    .then(() => {
-      if (cancelled) return;
-      const colRef = collection(db, 'orders');
-      unsubscribeSnapshot = onSnapshot(
-        colRef,
-        (snapshot) => {
-          const cloudOrders = snapshot.docs.map((d) =>
-            normalizeFirestoreOrder(d.data() as Record<string, unknown>, d.id)
-          );
-          onUpdate(sortOrdersDesc(cloudOrders), true);
-        },
-        (error) => {
-          if (onError) onError(formatFirebaseError(error));
-        }
+  const colRef = collection(db, 'orders');
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      const cloudOrders = snapshot.docs.map((d) =>
+        normalizeFirestoreOrder(d.data() as Record<string, unknown>, d.id)
       );
-    })
-    .catch((err) => {
-      if (!cancelled && onError) {
-        onError(formatFirebaseError(err, 'Firebase anonymous authentication failed.'));
-      }
-    });
-
-  return () => {
-    cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+      onUpdate(sortOrdersDesc(cloudOrders), true);
+    },
+    (error) => {
+      if (onError) onError(formatFirebaseError(error));
     }
-  };
+  );
 }
 
 export async function respondToOrderInFirestore(
@@ -944,7 +753,6 @@ export async function respondToOrderInFirestore(
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
-    await ensureFirebaseAuth();
     await withTimeout(
       updateDoc(doc(db, 'orders', orderId), {
         status: 'confirmed',
@@ -969,7 +777,6 @@ export async function cancelOrderInFirestore(
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
-    await ensureFirebaseAuth();
     const orderRef = doc(db, 'orders', orderId);
     const snap = await withTimeout(getDoc(orderRef));
     const prevOrder = snap.exists()
@@ -1005,7 +812,6 @@ export async function markOrderCashCollected(
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   const now = new Date().toISOString();
   try {
-    await ensureFirebaseAuth();
     await withTimeout(
       updateDoc(doc(db, 'orders', orderId), {
         cashCollected: true,
@@ -1029,7 +835,6 @@ export async function updateOrderStatusInFirestore(
   status: 'pending' | 'confirmed' | 'delivered' | 'cancelled'
 ): Promise<{ cloudSaved: boolean; error?: string }> {
   try {
-    await ensureFirebaseAuth();
     await withTimeout(updateDoc(doc(db, 'orders', orderId), { status }));
     return { cloudSaved: true };
   } catch (err) {
@@ -1044,7 +849,6 @@ export async function deleteOrderFromFirestore(
   orderId: string
 ): Promise<{ cloudDeleted: boolean; error?: string }> {
   try {
-    await ensureFirebaseAuth();
     const orderRef = doc(db, 'orders', orderId);
     const snap = await withTimeout(getDoc(orderRef));
     const prevOrder = snap.exists()
