@@ -4,6 +4,7 @@ import {
   BellRing,
   ClipboardList,
   LogIn,
+  Settings,
   Shield,
   ShoppingBag,
   Store,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppSettings,
   DEFAULT_STORE_CONFIG,
   DairyOrder,
   PRODUCT_ORDER,
@@ -20,8 +22,14 @@ import {
   WholesaleUser,
 } from './types';
 import {
+  applyAppSettingsToDom,
+  loadAppSettings,
+  saveAppSettings,
+} from './lib/appSettings';
+import {
   loadCachedConfig,
   loadCachedOrders,
+  loadCustomerHiddenOrderIds,
   loadSavedCustomerUser,
   normalizeIdentifier,
   saveCustomerUserSession,
@@ -48,6 +56,7 @@ import {
 import { TeamLoginModal } from './components/TeamLoginModal';
 import { CustomerLoginModal } from './components/CustomerLoginModal';
 import { AdminPanel } from './components/AdminPanel';
+import { AppSettingsModal } from './components/AppSettingsModal';
 import { BrandLogo } from './components/BrandLogo';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
@@ -82,10 +91,20 @@ export default function App() {
   );
   const [showCustomerLogin, setShowCustomerLogin] = useState(false);
 
+  // App Settings & Theme state
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
+    const loaded = loadAppSettings();
+    applyAppSettingsToDom(loaded);
+    return loaded;
+  });
+  const [showAppSettings, setShowAppSettings] = useState(false);
+
   const [activeOrderPhone, setActiveOrderPhone] = useState(
     () => loadSavedCustomerUser()?.phone || loadSavedShopPhone()
   );
-  const [storeTab, setStoreTab] = useState<StorefrontTab>('catalog');
+  const [storeTab, setStoreTab] = useState<StorefrontTab>(
+    () => loadAppSettings().defaultTab
+  );
 
   // Centralized live orders & push notifications
   const [orders, setOrders] = useState<DairyOrder[]>(() => loadCachedOrders());
@@ -95,6 +114,17 @@ export default function App() {
   );
   const [inAppAlert, setInAppAlert] = useState<InAppNotification | null>(null);
   const [unreadCustomerUpdates, setUnreadCustomerUpdates] = useState(0);
+  const [, setHiddenOrderRevision] = useState(0);
+
+  const handleUpdateAppSettings = (next: AppSettings) => {
+    const resolved: AppSettings =
+      !next.hasCustomTheme && config.defaultTheme
+        ? { ...next, theme: config.defaultTheme }
+        : next;
+    setAppSettings(resolved);
+    saveAppSettings(resolved);
+    applyAppSettingsToDom(resolved);
+  };
 
   // Protected Admin/Staff state (persisted once logged in; toggled via Back button)
   const tapTimestampsRef = useRef<number[]>([]);
@@ -182,9 +212,27 @@ export default function App() {
   };
 
   useEffect(() => {
+    applyAppSettingsToDom(appSettings);
+  }, [appSettings]);
+
+  useEffect(() => {
     const unsubscribe = subscribeStoreConfig(
       (liveConfig) => {
         setConfig(liveConfig);
+        if (liveConfig.defaultTheme) {
+          setAppSettings((prev) => {
+            if (prev.hasCustomTheme || prev.theme === liveConfig.defaultTheme) {
+              return prev;
+            }
+            const next: AppSettings = {
+              ...prev,
+              theme: liveConfig.defaultTheme || prev.theme,
+            };
+            saveAppSettings(next);
+            applyAppSettingsToDom(next);
+            return next;
+          });
+        }
       },
       () => {}
     );
@@ -391,18 +439,30 @@ export default function App() {
 
   if (teamMember && showAdminPanel) {
     return (
-      <AdminPanel
-        currentMember={teamMember}
-        config={config}
-        orders={orders}
-        ordersCloudSynced={ordersCloudSynced}
-        pushPermission={pushPermission}
-        inAppAlert={inAppAlert}
-        onEnablePush={handleEnablePush}
-        onDismissAlert={() => setInAppAlert(null)}
-        onBack={handleBackToStore}
-        onLogout={handleLogoutAdmin}
-      />
+      <>
+        <AdminPanel
+          currentMember={teamMember}
+          config={config}
+          orders={orders}
+          ordersCloudSynced={ordersCloudSynced}
+          pushPermission={pushPermission}
+          inAppAlert={inAppAlert}
+          onEnablePush={handleEnablePush}
+          onDismissAlert={() => setInAppAlert(null)}
+          onOpenAppSettings={() => setShowAppSettings(true)}
+          onBack={handleBackToStore}
+          onLogout={handleLogoutAdmin}
+        />
+        {showAppSettings && (
+          <AppSettingsModal
+            settings={appSettings}
+            pushPermission={pushPermission}
+            onUpdateSettings={handleUpdateAppSettings}
+            onEnablePush={handleEnablePush}
+            onClose={() => setShowAppSettings(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -435,12 +495,20 @@ export default function App() {
 
   // Count customer's tracked orders for My Orders tab badge
   const savedIds = loadSavedOrderIds();
+  const hiddenCustomerSet = new Set(loadCustomerHiddenOrderIds());
   const normPhone = normalizeIdentifier(activeOrderPhone);
-  const myOrdersCount = orders.filter(
-    (o) =>
-      savedIds.includes(o.orderId) ||
-      (normPhone.length >= 10 && normalizeIdentifier(o.phone) === normPhone)
-  ).length;
+  const normCustPhone = customerUser?.phone
+    ? normalizeIdentifier(customerUser.phone)
+    : '';
+  const myOrdersCount = orders.filter((o) => {
+    if (hiddenCustomerSet.has(o.orderId)) return false;
+    if (savedIds.includes(o.orderId)) return true;
+    if (customerUser && o.userId && o.userId === customerUser.id) return true;
+    if (normCustPhone.length >= 10 && normalizeIdentifier(o.phone) === normCustPhone) {
+      return true;
+    }
+    return normPhone.length >= 10 && normalizeIdentifier(o.phone) === normPhone;
+  }).length;
 
   const sweet =
     config.products.sweet_dhoi || DEFAULT_STORE_CONFIG.products.sweet_dhoi;
@@ -450,18 +518,18 @@ export default function App() {
     config.products.rasmalai || DEFAULT_STORE_CONFIG.products.rasmalai;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-[#132B45]">
-      {/* Sticky Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-[#D5E0EC]">
-        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F6F9FC] text-[#132B45]">
+      {/* Sticky Top Bar Contract */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 w-full bg-white/95 backdrop-blur-md border-b border-[#D5E0EC]">
+        <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
           {/* Zone 1: Brand logo + wordmark (5 quick taps opens Multi-Admin) */}
           <button
             type="button"
             onClick={handleTitleTap}
-            className="inline-flex items-center gap-2.5 font-display text-lg sm:text-xl font-bold tracking-tight text-[#132B45] whitespace-nowrap shrink-0 text-left select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4B7A]/40 rounded"
+            className="inline-flex items-center gap-2 font-display text-sm sm:text-xl font-bold tracking-tight text-[#132B45] min-w-0 shrink text-left select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4B7A]/40 rounded"
           >
             <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
-            <span>K9 Dairy Delights</span>
+            <span className="truncate">K9 Dairy Delights</span>
           </button>
 
           {/* Zone 2: Clean single-line text nav links */}
@@ -508,15 +576,26 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Quick action(s) */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={() => setShowAppSettings(true)}
+              aria-label="App Settings and Theme"
+              title="App Settings & Theme"
+              className="min-h-[38px] sm:min-h-[40px] w-[38px] sm:w-auto sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Settings className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+              <span className="hidden sm:inline">Settings</span>
+            </button>
 
             {customerUser ? (
               <button
                 type="button"
                 onClick={() => setShowCustomerLogin(true)}
                 title="Signed-in Shopkeeper Account"
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[130px]"
+                className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[92px] sm:max-w-[130px]"
               >
                 <UserCheck className="w-3.5 h-3.5 text-[#166534] shrink-0" />
                 <span className="truncate">{customerUser.shopName}</span>
@@ -525,7 +604,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowCustomerLogin(true)}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5 text-[#1D4B7A]" />
                 <span>Login</span>
@@ -537,7 +616,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={openAdminPanel}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Shield className="w-3.5 h-3.5 text-[#1D4B7A]" />
                 <span>Admin</span>
@@ -547,10 +626,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => openStoreTab('catalog', 'checkout')}
-              className="min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] active:bg-[#153A60] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
             >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">
+                {summary.totalCups > 0
+                  ? `${summary.totalCups} · ${formatINR(summary.totalAmount)}`
+                  : 'Bag'}
+              </span>
+              <span className="hidden sm:inline">
                 {summary.totalCups > 0
                   ? `Order (${summary.totalCups}) · ${formatINR(summary.totalAmount)}`
                   : 'Order Bag'}
@@ -660,10 +744,12 @@ export default function App() {
           <MyOrdersPanel
             config={config}
             activePhone={activeOrderPhone}
+            customerUser={customerUser}
             orders={orders}
             pushPermission={pushPermission}
             onEnablePush={handleEnablePush}
             onBackToCatalog={() => openStoreTab('catalog')}
+            onHiddenOrderChange={() => setHiddenOrderRevision((n) => n + 1)}
           />
         ) : (
           <div className="space-y-12 sm:space-y-16">
@@ -858,6 +944,14 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setShowAppSettings(true)}
+              className="text-[#1D4B7A] hover:underline font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              App Settings &amp; Theme
+            </button>
             <a
               href={`https://wa.me/91${config.whatsappNumber
                 .replace(/\D/g, '')
@@ -905,6 +999,17 @@ export default function App() {
           onClose={() => setShowCustomerLogin(false)}
           onLoggedIn={handleCustomerLoggedIn}
           onLogout={handleCustomerLogout}
+        />
+      )}
+
+      {/* App Settings & Theme Modal */}
+      {showAppSettings && (
+        <AppSettingsModal
+          settings={appSettings}
+          pushPermission={pushPermission}
+          onUpdateSettings={handleUpdateAppSettings}
+          onEnablePush={handleEnablePush}
+          onClose={() => setShowAppSettings(false)}
         />
       )}
 

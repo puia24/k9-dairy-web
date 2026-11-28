@@ -62,10 +62,11 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={handleInstallClick}
-        className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#1D4B7A] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-[#1D4B7A] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span>Install App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
       </button>
     );
   }

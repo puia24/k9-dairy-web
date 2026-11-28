@@ -1,3 +1,5 @@
+import { loadAppSettings } from './appSettings';
+
 export type PushPermissionState = NotificationPermission | 'unsupported';
 
 export interface InAppNotification {
@@ -86,7 +88,9 @@ export async function triggerBrowserPushNotification(options: {
   tag: string;
   url?: string;
 }): Promise<void> {
-  playNotificationChime();
+  if (loadAppSettings().soundEnabled) {
+    playNotificationChime();
+  }
 
   if (!isPushSupported() || Notification.permission !== 'granted') {
     return;

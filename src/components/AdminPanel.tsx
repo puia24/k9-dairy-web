@@ -23,9 +23,12 @@ import {
   QrCode,
   Copy,
   Check,
+  Palette,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   AdminRole,
+  AppThemeId,
   DairyOrder,
   PRODUCT_ORDER,
   ProductId,
@@ -33,8 +36,10 @@ import {
   TeamMember,
   WholesaleUser,
 } from '../types';
+import { APP_THEMES } from '../lib/appSettings';
 import {
   cancelOrderInFirestore,
+  deleteOrderFromFirestore,
   loadCachedTeamMembers,
   loadCachedWholesaleUsers,
   markOrderCashCollected,
@@ -73,6 +78,7 @@ interface AdminPanelProps {
   inAppAlert: InAppNotification | null;
   onEnablePush: () => void;
   onDismissAlert: () => void;
+  onOpenAppSettings: () => void;
   onBack: () => void;
   onLogout: () => void;
 }
@@ -95,6 +101,7 @@ export function AdminPanel({
   inAppAlert,
   onEnablePush,
   onDismissAlert,
+  onOpenAppSettings,
   onBack,
   onLogout,
 }: AdminPanelProps) {
@@ -107,6 +114,9 @@ export function AdminPanel({
   // Order action state
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(
+    null
+  );
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
     null
   );
 
@@ -201,42 +211,68 @@ export function AdminPanel({
       DELIVERY_TIME_SLOTS[0];
 
     setBusyOrderId(order.orderId);
-    await respondToOrderInFirestore(order.orderId, {
-      scheduledDeliveryDate: chosenDate,
-      scheduledDeliveryTime: chosenTime,
-      respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
-    });
-    setBusyOrderId(null);
+    try {
+      await respondToOrderInFirestore(order.orderId, {
+        scheduledDeliveryDate: chosenDate,
+        scheduledDeliveryTime: chosenTime,
+        respondedBy: `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
+      });
+    } finally {
+      setBusyOrderId(null);
+    }
   };
 
   const handleMarkCashCollected = async (order: DairyOrder) => {
     setBusyOrderId(order.orderId);
-    await markOrderCashCollected(
-      order.orderId,
-      `${currentMember.name} (${isOwner ? 'Owner' : 'Staff'})`,
-      role
-    );
-    setBusyOrderId(null);
-    if (qrOrderContext?.orderId === order.orderId) {
-      setQrOrderContext(null);
-      setQrAmount('');
+    try {
+      await markOrderCashCollected(
+        order.orderId,
+        `${currentMember.name} (${isOwner ? 'Owner' : 'Staff'})`,
+        role
+      );
+      if (qrOrderContext?.orderId === order.orderId) {
+        setQrOrderContext(null);
+        setQrAmount('');
+      }
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
   const handleMarkDelivered = async (orderId: string) => {
     setBusyOrderId(orderId);
-    await updateOrderStatusInFirestore(orderId, 'delivered');
-    setBusyOrderId(null);
+    try {
+      await updateOrderStatusInFirestore(orderId, 'delivered');
+    } finally {
+      setBusyOrderId(null);
+    }
   };
 
   const handleCancelOrder = async (orderId: string) => {
     setBusyOrderId(orderId);
-    await cancelOrderInFirestore(
-      orderId,
-      `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`
-    );
-    setBusyOrderId(null);
-    setConfirmCancelOrderId(null);
+    try {
+      await cancelOrderInFirestore(
+        orderId,
+        `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`
+      );
+    } finally {
+      setBusyOrderId(null);
+      setConfirmCancelOrderId(null);
+    }
+  };
+
+  const handleDeleteOrder = async (orderId: string) => {
+    setBusyOrderId(orderId);
+    try {
+      await deleteOrderFromFirestore(orderId);
+      if (qrOrderContext?.orderId === orderId) {
+        setQrOrderContext(null);
+        setQrAmount('');
+      }
+    } finally {
+      setBusyOrderId(null);
+      setConfirmDeleteOrderId(null);
+    }
   };
 
   const handleAddTeamMember = async (e: FormEvent) => {
@@ -418,122 +454,123 @@ export function AdminPanel({
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-[#132B45]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F6F9FC] text-[#132B45]">
       {/* Operations Top Bar */}
-      <header className="sticky top-0 z-30 bg-white border-b border-[#D5E0EC]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label="Back to Storefront"
-              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4 text-[#1D4B7A]" />
-              <span>Back</span>
-            </button>
-
-            <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
-            <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-xl font-bold text-[#132B45] truncate">
-                K9 Dairy Operations
-              </h1>
-              <p className="text-xs text-[#4E657E] truncate">
-                {currentMember.name} ·{' '}
-                {isOwner ? 'Admin (Owner)' : 'Delivery Staff'} ·{' '}
-                {ordersCloudSynced ? 'Firestore live sync' : 'Offline cache'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center p-1 bg-[#EAF0F6] rounded-xl overflow-x-auto">
+      <header className="sticky top-0 z-30 bg-white border-b border-[#D5E0EC] w-full">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <button
                 type="button"
-                onClick={() => setActiveTab('orders')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'orders'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
+                onClick={onBack}
+                aria-label="Back to Storefront"
+                className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ClipboardList className="w-3.5 h-3.5" />
-                Orders ({orders.length})
+                <ArrowLeft className="w-4 h-4 text-[#1D4B7A]" />
+                <span>Back</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('stock')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'stock'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
-              >
-                <Boxes className="w-3.5 h-3.5" />
-                Stock
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('customers')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'customers'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                Customers ({customers.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('upi_qr')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'upi_qr'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                UPI QR
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('team')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'team'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
-              >
-                <Shield className="w-3.5 h-3.5" />
-                Admins &amp; Staff
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'settings'
-                    ? 'bg-white text-[#132B45] shadow-sm'
-                    : 'text-[#4E657E] hover:text-[#132B45]'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                Settings
-              </button>
+              <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
+              <div className="min-w-0">
+                <h1 className="font-display text-base sm:text-xl font-bold text-[#132B45] truncate">
+                  K9 Dairy Operations
+                </h1>
+                <p className="text-[11px] sm:text-xs text-[#4E657E] truncate">
+                  {currentMember.name} ·{' '}
+                  {isOwner ? 'Admin (Owner)' : 'Delivery Staff'} ·{' '}
+                  {ordersCloudSynced ? 'Live sync' : 'Offline cache'}
+                </p>
+              </div>
             </div>
 
             <button
               type="button"
               onClick={onLogout}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-xs font-semibold text-[#4E657E] hover:text-[#991B1B] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-xs font-semibold text-[#4E657E] hover:text-[#991B1B] flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Log Out
+              <span className="hidden xs:inline">Log Out</span>
+              <span className="xs:hidden">Exit</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl w-full">
+            <button
+              type="button"
+              onClick={() => setActiveTab('orders')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'orders'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Orders ({orders.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('stock')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'stock'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <Boxes className="w-3.5 h-3.5 shrink-0" />
+              <span>Stock</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('customers')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'customers'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Shops ({customers.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('upi_qr')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'upi_qr'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span>UPI QR</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('team')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'team'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" />
+              <span>Team</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'settings'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span>Settings</span>
             </button>
           </div>
         </div>
@@ -610,28 +647,34 @@ export function AdminPanel({
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-3">
-              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
-                <p className="text-xs text-[#4E657E]">Active Orders</p>
-                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-3 sm:p-4 min-w-0">
+                <p className="text-[11px] sm:text-xs text-[#4E657E] truncate">
+                  Active Orders
+                </p>
+                <p className="mt-1 text-base sm:text-2xl font-bold text-[#132B45] tabular-nums truncate">
                   {activeOrders.length}
                 </p>
               </div>
-              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-4">
-                <p className="text-xs text-[#4E657E]">Active Volume</p>
-                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#132B45] tabular-nums">
+              <div className="bg-white rounded-2xl border border-[#D5E0EC] p-3 sm:p-4 min-w-0">
+                <p className="text-[11px] sm:text-xs text-[#4E657E] truncate">
+                  Active Volume
+                </p>
+                <p className="mt-1 text-base sm:text-2xl font-bold text-[#132B45] tabular-nums truncate">
                   {formatINR(totalRevenue)}
                 </p>
               </div>
-              <div className="bg-[#FAF5E9] rounded-2xl border border-[#E5DAC1] p-4">
-                <p className="text-xs text-[#4E657E]">Collection Pending</p>
-                <p className="mt-1 text-xl sm:text-2xl font-bold text-[#1D4B7A] tabular-nums">
+              <div className="bg-[#FAF5E9] rounded-2xl border border-[#E5DAC1] p-3 sm:p-4 min-w-0">
+                <p className="text-[11px] sm:text-xs text-[#4E657E] truncate">
+                  Pending Cash
+                </p>
+                <p className="mt-1 text-base sm:text-2xl font-bold text-[#1D4B7A] tabular-nums truncate">
                   {formatINR(pendingCollectionAmount)}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl overflow-x-auto">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl">
               {(
                 [
                   ['all', 'All'],
@@ -646,7 +689,7 @@ export function AdminPanel({
                   key={key}
                   type="button"
                   onClick={() => setFilter(key)}
-                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold cursor-pointer whitespace-nowrap ${
                     filter === key
                       ? 'bg-white text-[#132B45] shadow-sm'
                       : 'text-[#4E657E] hover:text-[#132B45]'
@@ -804,7 +847,7 @@ export function AdminPanel({
                               type="button"
                               disabled={busyOrderId === order.orderId}
                               onClick={() => handleConfirmSchedule(order)}
-                              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                              className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] active:bg-[#153A60] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                             >
                               {busyOrderId === order.orderId
                                 ? 'Saving...'
@@ -854,76 +897,119 @@ export function AdminPanel({
                           </span>
                         )}
 
-                        {!isCancelled && (
-                          <div className="flex flex-wrap items-center gap-2 ml-auto">
-                            {!order.cashCollected && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenOrderQr(order)}
-                                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                >
-                                  <QrCode className="w-3.5 h-3.5 text-[#1D4B7A]" />
-                                  Show UPI QR
-                                </button>
+                        <div className="flex flex-wrap items-center gap-2 ml-auto">
+                          {!isCancelled && !order.cashCollected && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOrderQr(order)}
+                                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                                Show UPI QR
+                              </button>
 
-                                <button
-                                  type="button"
-                                  disabled={busyOrderId === order.orderId}
-                                  onClick={() => handleMarkCashCollected(order)}
-                                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                >
-                                  Mark Cash Collected
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                disabled={busyOrderId === order.orderId}
+                                onClick={() => handleMarkCashCollected(order)}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#166534] hover:bg-[#14532D] active:bg-[#14532D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                {busyOrderId === order.orderId
+                                  ? 'Updating...'
+                                  : 'Mark Cash Collected'}
+                              </button>
+                            </>
+                          )}
+
+                          {!isCancelled &&
+                            order.cashCollected &&
+                            order.status !== 'delivered' && (
+                              <button
+                                type="button"
+                                disabled={busyOrderId === order.orderId}
+                                onClick={() => handleMarkDelivered(order.orderId)}
+                                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] disabled:bg-[#E2E8F0] disabled:text-[#475569] text-[#132B45] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                {busyOrderId === order.orderId
+                                  ? 'Updating...'
+                                  : 'Mark Delivered'}
+                              </button>
                             )}
 
-                            {order.cashCollected &&
-                              order.status !== 'delivered' && (
+                          {!isCancelled &&
+                            order.status !== 'delivered' &&
+                            (confirmCancelOrderId === order.orderId ? (
+                              <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   disabled={busyOrderId === order.orderId}
-                                  onClick={() => handleMarkDelivered(order.orderId)}
-                                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  onClick={() =>
+                                    handleCancelOrder(order.orderId)
+                                  }
+                                  className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                                 >
-                                  Mark Delivered
+                                  {busyOrderId === order.orderId
+                                    ? 'Cancelling...'
+                                    : 'Confirm Cancel'}
                                 </button>
-                              )}
-
-                            {order.status !== 'delivered' &&
-                              (confirmCancelOrderId === order.orderId ? (
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleCancelOrder(order.orderId)
-                                    }
-                                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                                  >
-                                    Confirm Cancel
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmCancelOrderId(null)}
-                                    className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
-                                  >
-                                    Keep
-                                  </button>
-                                </div>
-                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setConfirmCancelOrderId(order.orderId)
-                                  }
-                                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#991B1B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  onClick={() => setConfirmCancelOrderId(null)}
+                                  className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#F6F9FC] text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
                                 >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  Cancel Order
+                                  Keep
                                 </button>
-                              ))}
-                          </div>
-                        )}
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteOrderId(null);
+                                  setConfirmCancelOrderId(order.orderId);
+                                }}
+                                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#991B1B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                Cancel Order
+                              </button>
+                            ))}
+
+                          {confirmDeleteOrderId === order.orderId ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyOrderId === order.orderId}
+                                onClick={() => handleDeleteOrder(order.orderId)}
+                                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                {busyOrderId === order.orderId
+                                  ? 'Deleting...'
+                                  : 'Confirm Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(null)}
+                                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#F6F9FC] text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                              >
+                                Keep
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmCancelOrderId(null);
+                                setConfirmDeleteOrderId(order.orderId);
+                              }}
+                              aria-label={`Delete order ${order.orderId}`}
+                              className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-[#4E657E] hover:text-[#991B1B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </article>
                   );
@@ -984,7 +1070,7 @@ export function AdminPanel({
               )}
 
               {/* Large Scannable QR Code */}
-              <div className="inline-block p-4 bg-white rounded-2xl border-2 border-[#1D4B7A]/20">
+              <div className="k9-qr-frame inline-block p-4 bg-white rounded-2xl border-2 border-[#1D4B7A]/20">
                 <QRCodeSVG
                   value={staffUpiQrUri}
                   size={220}
@@ -1040,7 +1126,7 @@ export function AdminPanel({
                   type="button"
                   disabled={busyOrderId === qrOrderContext.orderId}
                   onClick={() => handleMarkCashCollected(qrOrderContext)}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#166534] hover:bg-[#14532D] active:bg-[#14532D] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-sm font-semibold cursor-pointer"
                 >
                   {busyOrderId === qrOrderContext.orderId
                     ? 'Updating...'
@@ -1474,6 +1560,70 @@ export function AdminPanel({
               </div>
             )}
 
+            {/* App Settings & Theme Card */}
+            <div className="bg-white rounded-2xl border border-[#D5E0EC] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Palette className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                  <div>
+                    <h3 className="text-base font-bold text-[#132B45]">
+                      App Settings &amp; Theme
+                    </h3>
+                    <p className="text-xs text-[#4E657E]">
+                      Change your display theme or set the default theme for all customers.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenAppSettings}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                  Open App Settings
+                </button>
+              </div>
+
+              {isOwner && (
+                <div className="pt-3 border-t border-[#EAF0F6] space-y-2">
+                  <label
+                    htmlFor="store-default-theme"
+                    className="block text-xs font-semibold text-[#132B45]"
+                  >
+                    Official Store Default Theme
+                  </label>
+                  <select
+                    id="store-default-theme"
+                    value={draftConfig.defaultTheme || 'classic'}
+                    onChange={async (e) => {
+                      const nextTheme = e.target.value as AppThemeId;
+                      const nextConfig: StoreConfig = {
+                        ...draftConfig,
+                        defaultTheme: nextTheme,
+                      };
+                      setDraftConfig(nextConfig);
+                      setSavingSettings(true);
+                      const result = await saveStoreConfigToFirestore(nextConfig);
+                      setSavingSettings(false);
+                      setSettingsFeedback(
+                        result.cloudSaved
+                          ? 'Default store theme updated in Firestore.'
+                          : 'Default store theme saved locally.'
+                      );
+                    }}
+                    className="w-full sm:w-72 min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-medium text-[#132B45]"
+                  >
+                    {APP_THEMES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} — {t.subtitle}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="bg-white rounded-2xl border border-[#D5E0EC] p-5 flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-[#132B45]">
@@ -1488,17 +1638,26 @@ export function AdminPanel({
 
               <button
                 type="button"
-                disabled={!isOwner}
-                onClick={() =>
-                  setDraftConfig((prev) => ({
-                    ...prev,
-                    isStoreOpen: !prev.isStoreOpen,
-                  }))
-                }
-                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                disabled={!isOwner || savingSettings}
+                onClick={async () => {
+                  const nextConfig: StoreConfig = {
+                    ...draftConfig,
+                    isStoreOpen: !draftConfig.isStoreOpen,
+                  };
+                  setDraftConfig(nextConfig);
+                  setSavingSettings(true);
+                  const result = await saveStoreConfigToFirestore(nextConfig);
+                  setSavingSettings(false);
+                  setSettingsFeedback(
+                    result.cloudSaved
+                      ? `Store is now ${nextConfig.isStoreOpen ? 'OPEN' : 'CLOSED'} (synced).`
+                      : `Store is now ${nextConfig.isStoreOpen ? 'OPEN' : 'CLOSED'} (saved locally).`
+                  );
+                }}
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:bg-[#CBD5E1] disabled:text-[#475569] whitespace-nowrap ${
                   draftConfig.isStoreOpen
-                    ? 'bg-[#166534] text-white'
-                    : 'bg-[#991B1B] text-white'
+                    ? 'bg-[#166534] hover:bg-[#14532D] text-white'
+                    : 'bg-[#991B1B] hover:bg-[#7F1D1D] text-white'
                 }`}
               >
                 {draftConfig.isStoreOpen ? 'Store Open' : 'Store Closed'}

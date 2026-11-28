@@ -1,5 +1,22 @@
 export type ProductId = 'sweet_dhoi' | 'plain_dhoi' | 'rasmalai';
 
+export type AppThemeId =
+  | 'classic'
+  | 'warm_cream'
+  | 'meadow_green'
+  | 'royal_plum'
+  | 'midnight_dark';
+
+export type AppFontScale = 'compact' | 'standard' | 'large';
+
+export interface AppSettings {
+  theme: AppThemeId;
+  hasCustomTheme?: boolean;
+  fontScale: AppFontScale;
+  soundEnabled: boolean;
+  defaultTab: 'catalog' | 'my_orders';
+}
+
 export interface ProductConfig {
   id: ProductId;
   name: string;
@@ -17,6 +34,7 @@ export interface StoreConfig {
   upiId: string;
   upiName: string;
   whatsappNumber: string;
+  defaultTheme?: AppThemeId;
   products: Record<ProductId, ProductConfig>;
   updatedAt?: string;
 }
