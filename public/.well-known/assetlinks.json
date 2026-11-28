@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.k9dairy.app",
+      "sha256_cert_fingerprints": [
+        "5D:F7:66:41:B7:3C:BE:A5:E2:2B:DF:31:1E:6D:19:DA:A7:5E:1C:68:3B:CB:97:3B:3F:8C:9D:24:F1:C0:55:4A"
+      ]
+    }
+  }
+]
