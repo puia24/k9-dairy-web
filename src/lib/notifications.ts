@@ -67,7 +67,7 @@ export function registerNotificationServiceWorker(): Promise<ServiceWorkerRegist
   }
   if (!swRegistrationPromise) {
     swRegistrationPromise = navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => {
         reg.update().catch(() => {});
         return reg;
@@ -252,8 +252,8 @@ export async function triggerBrowserPushNotification(options: {
   } = {
     body: options.body,
     tag: options.tag,
-    icon: '/icon-192.png',
-    badge: '/notification-badge.png',
+    icon: '/icon-192-v2.png',
+    badge: '/notification-badge-v2.png',
     renotify: true,
     silent: !soundEnabled,
     requireInteraction: true,

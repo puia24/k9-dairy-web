@@ -571,6 +571,14 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
 
+  app.use(['/sw.js', '/manifest.json'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (_req.path === '/sw.js') {
+      res.setHeader('Service-Worker-Allowed', '/');
+    }
+    next();
+  });
+
   if (!isProd) {
     const viteReadyPromise = import('vite').then(
       ({ createServer: createViteServer }) =>
