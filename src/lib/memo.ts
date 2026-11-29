@@ -1,6 +1,33 @@
 import { SalesRecord } from '../types';
 import { formatINR, formatShortDateTime } from './pricing';
 
+const AUTHORIZED_SIGNATURE_SRC = '/assets/aistudio/My_Signature_Final_ccfe4f8f.png';
+
+function loadAuthorizedSignatureImage(
+  timeoutMs = 1500
+): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => {
+      clearTimeout(timer);
+      finish(img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    img.src = AUTHORIZED_SIGNATURE_SRC;
+  });
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -218,6 +245,18 @@ export async function generateDeliveryMemoBlob(
       84,
       footerY - 36
     );
+  }
+
+  const sigImg = await loadAuthorizedSignatureImage();
+  if (sigImg) {
+    const maxW = 240;
+    const maxH = 112;
+    const scale = Math.min(maxW / sigImg.naturalWidth, maxH / sigImg.naturalHeight);
+    const drawW = sigImg.naturalWidth * scale;
+    const drawH = sigImg.naturalHeight * scale;
+    const drawX = width - 84 - drawW - 12;
+    const drawY = footerY + 54 - drawH;
+    ctx.drawImage(sigImg, drawX, drawY, drawW, drawH);
   }
 
   ctx.strokeStyle = '#94A3B8';
@@ -623,25 +662,62 @@ export function printDeliveryMemo(record: SalesRecord): void {
   const sigRow = createEl('div', {
     display: 'flex',
     justifyContent: 'space-between',
+    alignItems: 'flex-end',
     gap: '24px',
-    marginTop: '18px',
-    paddingTop: '12px',
+    marginTop: '14px',
     fontSize: '8pt',
     color: '#4e657e',
   });
 
-  const makeSig = (label: string, alignRight = false) => {
-    const box = createEl('div', {
-      flex: '1',
-      borderTop: '1px solid #94a3b8',
-      paddingTop: '4px',
-      textAlign: alignRight ? 'right' : 'left',
-      fontWeight: '600',
-    }, label);
-    return box;
-  };
-  sigRow.appendChild(makeSig('Receiver Signature'));
-  sigRow.appendChild(makeSig('K9 Dairy Delights · Authorized', true));
+  const receiverCol = createEl('div', { flex: '1' });
+  receiverCol.appendChild(createEl('div', { height: '42px' }));
+  receiverCol.appendChild(
+    createEl(
+      'div',
+      {
+        borderTop: '1px solid #94a3b8',
+        paddingTop: '4px',
+        fontWeight: '600',
+      },
+      'Receiver Signature'
+    )
+  );
+
+  const authCol = createEl('div', {
+    flex: '1',
+    textAlign: 'right',
+  });
+  const sigWrap = createEl('div', {
+    height: '46px',
+    display: 'flex',
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+    paddingBottom: '3px',
+  });
+  const sigImgEl = createEl('img', {
+    maxHeight: '44px',
+    maxWidth: '150px',
+    objectFit: 'contain',
+    display: 'block',
+  });
+  sigImgEl.src = AUTHORIZED_SIGNATURE_SRC;
+  sigImgEl.alt = 'Authorized Signature';
+  sigWrap.appendChild(sigImgEl);
+  authCol.appendChild(sigWrap);
+  authCol.appendChild(
+    createEl(
+      'div',
+      {
+        borderTop: '1px solid #94a3b8',
+        paddingTop: '4px',
+        fontWeight: '600',
+      },
+      'K9 Dairy Delights · Authorized'
+    )
+  );
+
+  sigRow.appendChild(receiverCol);
+  sigRow.appendChild(authCol);
   sheet.appendChild(sigRow);
 
   sheet.appendChild(
@@ -670,7 +746,26 @@ export function printDeliveryMemo(record: SalesRecord): void {
   window.addEventListener('afterprint', cleanup);
   setTimeout(cleanup, 60000);
 
-  requestAnimationFrame(() => {
-    window.print();
-  });
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
+    requestAnimationFrame(() => {
+      window.print();
+    });
+  };
+
+  if (sigImgEl.complete) {
+    triggerPrint();
+  } else {
+    const fallbackTimer = setTimeout(triggerPrint, 800);
+    sigImgEl.onload = () => {
+      clearTimeout(fallbackTimer);
+      triggerPrint();
+    };
+    sigImgEl.onerror = () => {
+      clearTimeout(fallbackTimer);
+      triggerPrint();
+    };
+  }
 }

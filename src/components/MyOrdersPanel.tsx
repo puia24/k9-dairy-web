@@ -741,6 +741,29 @@ export function MyOrdersPanel({
                 </p>
               )}
 
+              <div className="pt-2 grid grid-cols-2 gap-6 items-end text-[11px] text-[#4E657E]">
+                <div>
+                  <div className="h-11" />
+                  <div className="border-t border-[#94A3B8] pt-1 font-semibold">
+                    Receiver Signature
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="h-11 flex items-end justify-end pb-0.5">
+                    <div className="k9-qr-frame bg-white rounded px-1.5 inline-flex items-end justify-end">
+                      <img
+                        src="/assets/aistudio/My_Signature_Final_ccfe4f8f.png"
+                        alt="Authorized Signature"
+                        className="max-h-11 w-auto object-contain"
+                      />
+                    </div>
+                  </div>
+                  <div className="border-t border-[#94A3B8] pt-1 font-semibold">
+                    K9 Dairy Delights · Authorized
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"

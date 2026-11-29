@@ -369,8 +369,9 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  ensureVapidReady().catch(() => {});
-  startFirestorePushListeners();
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
   app.get('/api/push/vapid-public-key', async (_req, res) => {
     try {
@@ -571,12 +572,26 @@ async function startServer() {
   const distDir = path.resolve(__dirname, 'dist');
 
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReadyPromise = import('vite').then(
+      ({ createServer: createViteServer }) =>
+        createViteServer({
+          server: { middlewareMode: true },
+          appType: 'spa',
+        })
+    );
+
+    app.use(async (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const vite = await viteReadyPromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     app.get('/sw.js', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -607,6 +622,8 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`K9 Dairy Delights server listening on http://0.0.0.0:${PORT}`);
+    ensureVapidReady().catch(() => {});
+    startFirestorePushListeners();
   });
 }
 
