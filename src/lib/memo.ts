@@ -2,8 +2,10 @@ import { SalesRecord } from '../types';
 import { formatINR, formatShortDateTime } from './pricing';
 
 const AUTHORIZED_SIGNATURE_SRC = '/assets/aistudio/My_Signature_Final_ccfe4f8f.png';
+const OFFICIAL_LOGO_SRC = '/assets/aistudio/image_efa00e05_008eba53.svg';
 
-function loadAuthorizedSignatureImage(
+function loadLocalImage(
+  src: string,
   timeoutMs = 1500
 ): Promise<HTMLImageElement | null> {
   if (typeof Image === 'undefined') return Promise.resolve(null);
@@ -24,7 +26,7 @@ function loadAuthorizedSignatureImage(
       clearTimeout(timer);
       finish(null);
     };
-    img.src = AUTHORIZED_SIGNATURE_SRC;
+    img.src = src;
   });
 }
 
@@ -82,13 +84,30 @@ export async function generateDeliveryMemoBlob(
   ctx.fill();
   ctx.fillRect(36, 152, width - 72, 52);
 
+  const [logoImg, sigImg] = await Promise.all([
+    loadLocalImage(OFFICIAL_LOGO_SRC),
+    loadLocalImage(AUTHORIZED_SIGNATURE_SRC),
+  ]);
+
+  let titleStartX = 82;
+  if (logoImg) {
+    const boxSize = 104;
+    const boxX = 78;
+    const boxY = 68;
+    drawRoundedRect(ctx, boxX, boxY, boxSize, boxSize, 18);
+    ctx.fillStyle = '#FEFFFF';
+    ctx.fill();
+    ctx.drawImage(logoImg, boxX + 4, boxY + 4, boxSize - 8, boxSize - 8);
+    titleStartX = boxX + boxSize + 24;
+  }
+
   ctx.fillStyle = '#FAF5E9';
-  ctx.font = 'bold 46px sans-serif';
-  ctx.fillText('K9 DAIRY DELIGHTS', 82, 110);
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillText('K9 DAIRY DELIGHTS', titleStartX, 112);
 
   ctx.fillStyle = '#D5E0EC';
-  ctx.font = '600 23px sans-serif';
-  ctx.fillText('OFFICIAL WHOLESALE DELIVERY MEMO (A5)', 82, 154);
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText('OFFICIAL WHOLESALE DELIVERY MEMO (A5)', titleStartX, 154);
 
   // Status badge in header
   drawRoundedRect(ctx, width - 270, 78, 190, 56, 14);
@@ -250,7 +269,6 @@ export async function generateDeliveryMemoBlob(
   const leftCenterX = (84 + 420) / 2;
   const rightCenterX = (width - 420 + (width - 84)) / 2;
 
-  const sigImg = await loadAuthorizedSignatureImage();
   if (sigImg) {
     const maxW = 240;
     const maxH = 112;
@@ -402,6 +420,35 @@ export function printDeliveryMemo(record: SalesRecord): void {
     marginBottom: '10px',
   });
 
+  const brandRow = createEl('div', {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+  });
+  const logoBadge = createEl('div', {
+    width: '38px',
+    height: '38px',
+    borderRadius: '8px',
+    backgroundColor: '#feffff',
+    padding: '2px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: '0',
+    boxSizing: 'border-box',
+  });
+  const logoPrintEl = document.createElement('img');
+  logoPrintEl.src = OFFICIAL_LOGO_SRC;
+  logoPrintEl.alt = 'K9 Dairy Delights logo';
+  Object.assign(logoPrintEl.style, {
+    width: '100%',
+    height: '100%',
+    objectFit: 'contain',
+    display: 'block',
+  });
+  logoBadge.appendChild(logoPrintEl);
+  brandRow.appendChild(logoBadge);
+
   const brandBlock = createEl('div');
   brandBlock.appendChild(
     createEl(
@@ -417,7 +464,8 @@ export function printDeliveryMemo(record: SalesRecord): void {
       'OFFICIAL WHOLESALE DELIVERY MEMO (A5)'
     )
   );
-  header.appendChild(brandBlock);
+  brandRow.appendChild(brandBlock);
+  header.appendChild(brandRow);
 
   const statusPill = createEl(
     'div',

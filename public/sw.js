@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k9-dairy-shell-v4';
+const CACHE_NAME = 'k9-dairy-shell-v5';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
@@ -7,8 +7,11 @@ const FIRESTORE_ORDERS_URL =
 const APP_SHELL_URLS = [
   '/',
   '/manifest.json',
+  '/k9-logo.svg',
+  '/assets/aistudio/image_efa00e05_008eba53.svg',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-512.png',
   '/notification-badge.png',
   '/apple-touch-icon.png',
 ];

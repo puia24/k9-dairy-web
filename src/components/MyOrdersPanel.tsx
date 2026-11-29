@@ -31,6 +31,7 @@ import {
 } from '../lib/firebase';
 import { downloadDeliveryMemo, printDeliveryMemo } from '../lib/memo';
 import { PushPermissionState } from '../lib/notifications';
+import { BrandLogo } from './BrandLogo';
 import {
   buildWhatsAppOrderUrl,
   formatINR,
@@ -653,13 +654,16 @@ export function MyOrdersPanel({
         >
           <div className="bg-white rounded-3xl border border-[#D5E0EC] max-w-lg w-full overflow-hidden shadow-xl">
             <div className="bg-[#1D4B7A] px-5 py-4 flex items-center justify-between text-white">
-              <div>
-                <p className="text-xs text-[#D5E0EC] font-semibold uppercase tracking-wide">
-                  Official Delivery Memo
-                </p>
-                <h3 className="font-display text-lg font-bold text-[#FAF5E9]">
-                  K9 Dairy Delights · #{previewMemo.orderId}
-                </h3>
+              <div className="flex items-center gap-3 min-w-0">
+                <BrandLogo className="w-10 h-10 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs text-[#D5E0EC] font-semibold uppercase tracking-wide">
+                    Official Delivery Memo
+                  </p>
+                  <h3 className="font-display text-lg font-bold text-[#FAF5E9] truncate">
+                    K9 Dairy Delights · #{previewMemo.orderId}
+                  </h3>
+                </div>
               </div>
               <button
                 type="button"
