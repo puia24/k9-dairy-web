@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ArrowLeft,
@@ -28,20 +28,27 @@ import {
   BarChart3,
   Download,
   FileText,
+  RotateCcw,
+  Printer,
+  Megaphone,
+  AlertTriangle,
+  EyeOff,
 } from 'lucide-react';
 import {
   AdminRole,
+  AnnouncementType,
   AppThemeId,
   DairyOrder,
   PRODUCT_ORDER,
   ProductId,
   SalesRecord,
+  StoreAnnouncement,
   StoreConfig,
   TeamMember,
   WholesaleUser,
 } from '../types';
 import { APP_THEMES } from '../lib/appSettings';
-import { downloadDeliveryMemo } from '../lib/memo';
+import { downloadDeliveryMemo, printDeliveryMemo } from '../lib/memo';
 import {
   downloadSalesCsv,
   getCurrentWeekKey,
@@ -52,16 +59,19 @@ import {
 import {
   cancelOrderInFirestore,
   deleteOrderFromFirestore,
+  deleteSalesRecordFromFirestore,
   loadCachedTeamMembers,
   loadCachedWholesaleUsers,
   markOrderCashCollected,
   normalizeIdentifier,
   removeTeamMember,
   removeWholesaleUser,
+  resetSalesRecordsInFirestore,
   respondToOrderInFirestore,
   saveStoreConfigToFirestore,
   subscribeTeamMembers,
   subscribeWholesaleUsers,
+  triggerAnnouncementPushNotify,
   updateOrderStatusInFirestore,
   updateProductStockInFirestore,
   upsertTeamMember,
@@ -104,6 +114,7 @@ type AdminTab =
   | 'stock'
   | 'customers'
   | 'upi_qr'
+  | 'notice'
   | 'team'
   | 'settings';
 type OrderFilter =
@@ -141,6 +152,16 @@ export function AdminPanel({
   const [downloadingMemoId, setDownloadingMemoId] = useState<string | null>(
     null
   );
+  const [confirmResetSales, setConfirmResetSales] = useState(false);
+  const [resettingSales, setResettingSales] = useState(false);
+  const [confirmDeleteSaleId, setConfirmDeleteSaleId] = useState<string | null>(
+    null
+  );
+  const [deletingSaleId, setDeletingSaleId] = useState<string | null>(null);
+  const [salesActionFeedback, setSalesActionFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   // Order action state
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
@@ -195,6 +216,29 @@ export function AdminPanel({
     isError: boolean;
   } | null>(null);
 
+  // Customer Notice & Broadcast state
+  const [noticeType, setNoticeType] = useState<AnnouncementType>(
+    () => config.announcement?.type || 'rate_change'
+  );
+  const [noticeTitle, setNoticeTitle] = useState<string>(
+    () => config.announcement?.title || ''
+  );
+  const [noticeDuration, setNoticeDuration] = useState<string>(
+    () => config.announcement?.durationLabel || ''
+  );
+  const [noticeMessage, setNoticeMessage] = useState<string>(
+    () => config.announcement?.message || ''
+  );
+  const [sendPushWithNotice, setSendPushWithNotice] = useState<boolean>(true);
+  const [savingNotice, setSavingNotice] = useState<boolean>(false);
+  const [noticeFeedback, setNoticeFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
+  const lastSyncedNoticeAtRef = useRef<string | undefined>(
+    config.announcement?.updatedAt
+  );
+
   // Settings form state
   const [draftConfig, setDraftConfig] = useState<StoreConfig>(config);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -210,6 +254,16 @@ export function AdminPanel({
       plain_dhoi: config.products.plain_dhoi.stock,
       rasmalai: config.products.rasmalai.stock,
     });
+    if (
+      config.announcement &&
+      config.announcement.updatedAt !== lastSyncedNoticeAtRef.current
+    ) {
+      lastSyncedNoticeAtRef.current = config.announcement.updatedAt;
+      setNoticeType(config.announcement.type);
+      setNoticeTitle(config.announcement.title);
+      setNoticeDuration(config.announcement.durationLabel || '');
+      setNoticeMessage(config.announcement.message);
+    }
   }, [config]);
 
   useEffect(() => {
@@ -414,6 +468,125 @@ export function AdminPanel({
         ? { text: 'Store settings synced to Firestore.', isError: false }
         : {
             text: result.error || 'Unable to sync store settings to Firestore.',
+            isError: true,
+          }
+    );
+  };
+
+  const applyNoticeTemplate = (templateType: AnnouncementType) => {
+    setNoticeType(templateType);
+    setNoticeFeedback(null);
+    if (templateType === 'rate_change') {
+      setNoticeTitle('Item Rate Thlak Danglam Hriattirna');
+      setNoticeDuration('Hman tan hun: ... (Entir nan: 1 Dec 2026)');
+      setNoticeMessage(
+        'Customer zahawm tak te u, bungrua siamna man san avangin Sweet Dhoi / Plain Dhoi / Rasmalai rate thlak danglam a ni dawn tih kan rawn hriattir lawk che u a ni.'
+      );
+    } else if (templateType === 'store_closure') {
+      setNoticeTitle('Store Khar Hriattirna');
+      setNoticeDuration('Khar hun chhung: ... atanga ... thleng');
+      setNoticeMessage(
+        'Customer zahawm tak te u, harsatna eng emaw avangin kan dawr khar rih a ngai dawn a. Khawngaihin a chung hun chhung tarlan chhung hian min lo nghak hram dawn nia.'
+      );
+    } else {
+      setNoticeTitle('Customer Hriattirna');
+      setNoticeDuration('');
+      setNoticeMessage('');
+    }
+  };
+
+  const handlePublishNotice = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    setNoticeFeedback(null);
+
+    const cleanTitle = noticeTitle.trim();
+    const cleanMessage = noticeMessage.trim();
+    const cleanDuration = noticeDuration.trim();
+
+    if (!cleanTitle || !cleanMessage) {
+      setNoticeFeedback({
+        text: 'Please enter both a Headline and Announcement Message.',
+        isError: true,
+      });
+      return;
+    }
+
+    setSavingNotice(true);
+    const now = new Date().toISOString();
+    const nextAnnouncement: StoreAnnouncement = {
+      enabled: true,
+      type: noticeType,
+      title: cleanTitle,
+      message: cleanMessage,
+      ...(cleanDuration ? { durationLabel: cleanDuration } : {}),
+      updatedAt: now,
+      updatedBy: currentMember.name,
+    };
+
+    lastSyncedNoticeAtRef.current = now;
+    const result = await saveStoreConfigToFirestore({
+      ...config,
+      announcement: nextAnnouncement,
+    });
+
+    if (!result.cloudSaved) {
+      setSavingNotice(false);
+      setNoticeFeedback({
+        text: result.error || 'Unable to publish customer notice.',
+        isError: true,
+      });
+      return;
+    }
+
+    let pushNote = '';
+    if (sendPushWithNotice) {
+      const pushBody = cleanDuration
+        ? `${cleanDuration} — ${cleanMessage}`
+        : cleanMessage;
+      const pushRes = await triggerAnnouncementPushNotify({
+        title: `K9 Dairy · ${cleanTitle}`,
+        body: pushBody,
+        updatedAt: now,
+      });
+      if (pushRes.ok && typeof pushRes.sent === 'number') {
+        pushNote = ` Push alert sent to ${pushRes.sent} subscribed device(s).`;
+      }
+    }
+
+    setSavingNotice(false);
+    setNoticeFeedback({
+      text: `Customer notice published live on storefront.${pushNote}`,
+      isError: false,
+    });
+  };
+
+  const handleHideNotice = async () => {
+    if (!isOwner) return;
+    setSavingNotice(true);
+    setNoticeFeedback(null);
+    const now = new Date().toISOString();
+    const existing = config.announcement;
+    const hiddenAnnouncement: StoreAnnouncement = {
+      enabled: false,
+      type: existing?.type || noticeType,
+      title: existing?.title || noticeTitle.trim(),
+      message: existing?.message || noticeMessage.trim(),
+      ...(existing?.durationLabel ? { durationLabel: existing.durationLabel } : {}),
+      updatedAt: now,
+      updatedBy: currentMember.name,
+    };
+    lastSyncedNoticeAtRef.current = now;
+    const result = await saveStoreConfigToFirestore({
+      ...config,
+      announcement: hiddenAnnouncement,
+    });
+    setSavingNotice(false);
+    setNoticeFeedback(
+      result.cloudSaved
+        ? { text: 'Customer notice turned off (hidden from storefront).', isError: false }
+        : {
+            text: result.error || 'Unable to hide customer notice.',
             isError: true,
           }
     );
@@ -675,6 +848,25 @@ export function AdminPanel({
 
             <button
               type="button"
+              onClick={() => setActiveTab('notice')}
+              className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                activeTab === 'notice'
+                  ? 'bg-white text-[#132B45] shadow-sm'
+                  : 'text-[#4E657E] hover:text-[#132B45]'
+              }`}
+            >
+              <Megaphone className="w-3.5 h-3.5 shrink-0" />
+              <span>Notice</span>
+              {config.announcement?.enabled && (
+                <span
+                  aria-label="Active notice"
+                  className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('team')}
               className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                 activeTab === 'team'
@@ -809,6 +1001,43 @@ export function AdminPanel({
               </div>
             </div>
 
+            {activeOrders.length > 0 && (() => {
+              const packTotals: Record<ProductId, number> = {
+                sweet_dhoi: 0,
+                plain_dhoi: 0,
+                rasmalai: 0,
+              };
+              let totalActiveCups = 0;
+              for (const o of activeOrders) {
+                totalActiveCups += o.totalCups || 0;
+                for (const item of o.items || []) {
+                  if (packTotals[item.productId] !== undefined) {
+                    packTotals[item.productId] += item.quantity || 0;
+                  }
+                }
+              }
+              return (
+                <div className="bg-white rounded-2xl border border-[#D5E0EC] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <span className="text-xs font-bold text-[#132B45]">
+                    Total Cups to Pack ({totalActiveCups} cups):
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                    {PRODUCT_ORDER.map((pid) => (
+                      <span
+                        key={pid}
+                        className="px-2.5 py-1 rounded-lg bg-[#FAF5E9] border border-[#E5DAC1] text-xs font-semibold text-[#132B45]"
+                      >
+                        {config.products[pid].name}:{' '}
+                        <strong className="text-[#1D4B7A]">
+                          {packTotals[pid]}
+                        </strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EAF0F6] rounded-xl">
               {(
                 [
@@ -919,17 +1148,62 @@ export function AdminPanel({
                         )}
                       </div>
 
-                      <div className="pt-2 border-t border-[#EAF0F6] text-xs text-[#132B45] space-y-1 tabular-nums">
-                        {order.items.map((item) => (
-                          <div key={item.productId} className="flex justify-between">
-                            <span>
-                              {item.name} × {item.quantity} ({formatINR(item.unitPrice)}/cup)
-                            </span>
-                            <span className="font-medium">
-                              {formatINR(item.lineTotal)}
+                      {/* Structured & Easy-to-Read Order Item List */}
+                      <div className="rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] overflow-hidden tabular-nums">
+                        <div className="px-3.5 py-2 bg-[#EAF0F6] border-b border-[#D5E0EC] grid grid-cols-12 items-center text-[11px] font-bold uppercase tracking-wide text-[#4E657E]">
+                          <span className="col-span-6 sm:col-span-7">Item</span>
+                          <span className="col-span-3 sm:col-span-2 text-center">
+                            Qty
+                          </span>
+                          <span className="col-span-3 text-right">Amount</span>
+                        </div>
+
+                        <div className="divide-y divide-[#EAF0F6] bg-white">
+                          {order.items.map((item) => (
+                            <div
+                              key={item.productId}
+                              className="px-3.5 py-2.5 grid grid-cols-12 items-center gap-2"
+                            >
+                              <div className="col-span-6 sm:col-span-7 min-w-0">
+                                <p className="text-sm font-bold text-[#132B45] truncate">
+                                  {item.name}
+                                </p>
+                                <p className="text-[11px] text-[#4E657E]">
+                                  {formatINR(item.unitPrice)}/cup
+                                  {item.bulkApplied ? ' · 20+ Bulk' : ''}
+                                </p>
+                              </div>
+
+                              <div className="col-span-3 sm:col-span-2 flex justify-center">
+                                <span className="px-2.5 py-1 rounded-lg bg-[#FAF5E9] border border-[#E5DAC1] font-mono text-sm font-extrabold text-[#1D4B7A] whitespace-nowrap">
+                                  {item.quantity} cups
+                                </span>
+                              </div>
+
+                              <div className="col-span-3 text-right">
+                                <span className="text-sm font-bold text-[#132B45] whitespace-nowrap">
+                                  {formatINR(item.lineTotal)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="px-3.5 py-2 bg-[#F6F9FC] border-t border-[#D5E0EC] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-[#132B45]">
+                            Total Qty: {order.totalCups} cups
+                          </span>
+                          <div className="flex items-center gap-3">
+                            {order.bulkSavings > 0 && (
+                              <span className="font-semibold text-[#166534]">
+                                Bulk Saved {formatINR(order.bulkSavings)}
+                              </span>
+                            )}
+                            <span className="font-bold text-[#1D4B7A] text-sm">
+                              {formatINR(order.totalAmount)}
                             </span>
                           </div>
-                        ))}
+                        </div>
                       </div>
 
                       {!isCancelled && order.status !== 'delivered' && (
@@ -1220,7 +1494,10 @@ export function AdminPanel({
                   <select
                     aria-label="Select sales week"
                     value={selectedWeekKey}
-                    onChange={(e) => setSelectedWeekKey(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedWeekKey(e.target.value);
+                      setConfirmResetSales(false);
+                    }}
                     className="min-h-[36px] px-3 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45]"
                   >
                     {weekBuckets.map((b) => (
@@ -1232,8 +1509,138 @@ export function AdminPanel({
                       All Time ({salesRecords.length})
                     </option>
                   </select>
+
+                  {isOwner && salesRecords.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={resettingSales}
+                      onClick={() => {
+                        setSalesActionFeedback(null);
+                        setConfirmResetSales((prev) => !prev);
+                      }}
+                      className="min-h-[36px] px-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-semibold text-[#991B1B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Sales
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {confirmResetSales && isOwner && (
+                <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-[#991B1B]">
+                    <p className="font-bold">Reset Sales Record</p>
+                    <p className="mt-0.5">
+                      {isAllTime
+                        ? `Clear all ${salesRecords.length} delivered sales records permanently.`
+                        : `Clear ${scopedRecords.length} receipt(s) in ${
+                            selectedBucket?.label || 'this week'
+                          }, or reset all records.`}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 ml-auto">
+                    {!isAllTime && scopedRecords.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={resettingSales}
+                        onClick={async () => {
+                          setResettingSales(true);
+                          setSalesActionFeedback(null);
+                          try {
+                            const res = await resetSalesRecordsInFirestore({
+                              orderIdsToClear: scopedRecords.map(
+                                (r) => r.orderId
+                              ),
+                            });
+                            setSalesActionFeedback(
+                              res.cloudReset
+                                ? {
+                                    text: `Reset ${scopedRecords.length} sales record(s) for ${
+                                      selectedBucket?.label || 'selected week'
+                                    }.`,
+                                    isError: false,
+                                  }
+                                : {
+                                    text:
+                                      res.error ||
+                                      'Unable to reset weekly sales.',
+                                    isError: true,
+                                  }
+                            );
+                          } finally {
+                            setResettingSales(false);
+                            setConfirmResetSales(false);
+                          }
+                        }}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                      >
+                        {resettingSales
+                          ? 'Resetting...'
+                          : `Reset Week (${scopedRecords.length})`}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={resettingSales}
+                      onClick={async () => {
+                        setResettingSales(true);
+                        setSalesActionFeedback(null);
+                        try {
+                          const res = await resetSalesRecordsInFirestore({
+                            resetAll: true,
+                          });
+                          setSalesActionFeedback(
+                            res.cloudReset
+                              ? {
+                                  text: 'All sales records have been reset.',
+                                  isError: false,
+                                }
+                              : {
+                                  text:
+                                    res.error ||
+                                    'Unable to reset all sales records.',
+                                  isError: true,
+                                }
+                          );
+                        } finally {
+                          setResettingSales(false);
+                          setConfirmResetSales(false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#7F1D1D] hover:bg-[#601313] text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {resettingSales
+                        ? 'Resetting...'
+                        : `Reset All (${salesRecords.length})`}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={resettingSales}
+                      onClick={() => setConfirmResetSales(false)}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {salesActionFeedback && (
+                <p
+                  role={salesActionFeedback.isError ? 'alert' : 'status'}
+                  className={`text-xs font-medium rounded-xl px-4 py-3 border break-words ${
+                    salesActionFeedback.isError
+                      ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                      : 'text-[#166534] bg-white border-[#D5E0EC]'
+                  }`}
+                >
+                  {salesActionFeedback.text}
+                </p>
+              )}
 
               {/* KPI Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1399,24 +1806,89 @@ export function AdminPanel({
                             </p>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={downloadingMemoId === rec.orderId}
-                            onClick={async () => {
-                              setDownloadingMemoId(rec.orderId);
-                              try {
-                                await downloadDeliveryMemo(rec);
-                              } finally {
-                                setDownloadingMemoId(null);
-                              }
-                            }}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                          >
-                            <FileText className="w-3.5 h-3.5 text-[#1D4B7A]" />
-                            {downloadingMemoId === rec.orderId
-                              ? 'Memo...'
-                              : 'Memo'}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => printDeliveryMemo(rec)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              Print A5
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={downloadingMemoId === rec.orderId}
+                              onClick={async () => {
+                                setDownloadingMemoId(rec.orderId);
+                                try {
+                                  await downloadDeliveryMemo(rec);
+                                } finally {
+                                  setDownloadingMemoId(null);
+                                }
+                              }}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                              {downloadingMemoId === rec.orderId
+                                ? 'PNG...'
+                                : 'PNG Memo'}
+                            </button>
+
+                            {isOwner &&
+                              (confirmDeleteSaleId === rec.orderId ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={deletingSaleId === rec.orderId}
+                                    onClick={async () => {
+                                      setDeletingSaleId(rec.orderId);
+                                      setSalesActionFeedback(null);
+                                      try {
+                                        const res =
+                                          await deleteSalesRecordFromFirestore(
+                                            rec.orderId
+                                          );
+                                        if (!res.cloudDeleted && res.error) {
+                                          setSalesActionFeedback({
+                                            text: res.error,
+                                            isError: true,
+                                          });
+                                        }
+                                      } finally {
+                                        setDeletingSaleId(null);
+                                        setConfirmDeleteSaleId(null);
+                                      }
+                                    }}
+                                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                  >
+                                    {deletingSaleId === rec.orderId
+                                      ? 'Deleting...'
+                                      : 'Confirm Delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingSaleId === rec.orderId}
+                                    onClick={() => setConfirmDeleteSaleId(null)}
+                                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white text-xs font-semibold text-[#132B45] cursor-pointer whitespace-nowrap"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteSaleId(rec.orderId)
+                                  }
+                                  aria-label={`Delete receipt ${rec.orderId}`}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-[#4E657E] hover:text-[#991B1B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Delete
+                                </button>
+                              ))}
+                          </div>
                         </div>
                       </article>
                     ))}
@@ -1552,6 +2024,258 @@ export function AdminPanel({
                       )})`}
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: CUSTOMER NOTICE & BROADCAST */}
+        {activeTab === 'notice' && (
+          <div className="space-y-6 max-w-3xl mx-auto">
+            {!isOwner && (
+              <div className="rounded-2xl border border-[#D5E0EC] bg-white p-4 flex items-center gap-3 text-xs text-[#4E657E]">
+                <Lock className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                <span>
+                  Staff can view the active customer announcement. Only an Admin (Owner) can publish or turn off notices.
+                </span>
+              </div>
+            )}
+
+            <div className="bg-white rounded-2xl border border-[#D5E0EC] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-[#1D4B7A]" />
+                  <h2 className="text-base font-bold text-[#132B45]">
+                    Customer Information &amp; Broadcast
+                  </h2>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    config.announcement?.enabled
+                      ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#166534]'
+                      : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#4E657E]'
+                  }`}
+                >
+                  {config.announcement?.enabled
+                    ? 'Live on Customer App'
+                    : 'Not Active'}
+                </span>
+              </div>
+
+              <p className="text-xs text-[#4E657E]">
+                Publish advance notices to all wholesale customers — such as upcoming item rate changes or temporary store closures and how long the store will be closed.
+              </p>
+
+              {isOwner && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-semibold text-[#4E657E]">
+                    Quick Templates:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticeTemplate('rate_change')}
+                    className="min-h-[34px] px-3 py-1 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-xs font-semibold text-[#132B45] cursor-pointer"
+                  >
+                    Rate Change Notice
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticeTemplate('store_closure')}
+                    className="min-h-[34px] px-3 py-1 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-semibold text-[#991B1B] cursor-pointer"
+                  >
+                    Store Closure + Duration
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticeTemplate('general')}
+                    className="min-h-[34px] px-3 py-1 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] cursor-pointer"
+                  >
+                    General Notice
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handlePublishNotice} className="space-y-4 pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="notice-type"
+                      className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                    >
+                      Notice Category
+                    </label>
+                    <select
+                      id="notice-type"
+                      disabled={!isOwner}
+                      value={noticeType}
+                      onChange={(e) =>
+                        setNoticeType(e.target.value as AnnouncementType)
+                      }
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-medium text-[#132B45] disabled:opacity-60"
+                    >
+                      <option value="rate_change">
+                        Rate Change (Item Rate Thlak Danglam)
+                      </option>
+                      <option value="store_closure">
+                        Store Closure (Dawr Khar &amp; Hun Chhung)
+                      </option>
+                      <option value="general">General Announcement</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="notice-duration"
+                      className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                    >
+                      Duration / Effective Date (Optional)
+                    </label>
+                    <input
+                      id="notice-duration"
+                      type="text"
+                      disabled={!isOwner}
+                      value={noticeDuration}
+                      onChange={(e) => setNoticeDuration(e.target.value)}
+                      placeholder="e.g. Closed 30 Nov – 2 Dec · or Effective 1 Dec"
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="notice-title"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Headline
+                  </label>
+                  <input
+                    id="notice-title"
+                    type="text"
+                    required
+                    disabled={!isOwner}
+                    value={noticeTitle}
+                    onChange={(e) => setNoticeTitle(e.target.value)}
+                    placeholder="e.g. Upcoming Item Rate Change Notice"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-semibold text-[#132B45] disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="notice-message"
+                    className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                  >
+                    Message for Customers
+                  </label>
+                  <textarea
+                    id="notice-message"
+                    rows={4}
+                    required
+                    disabled={!isOwner}
+                    value={noticeMessage}
+                    onChange={(e) => setNoticeMessage(e.target.value)}
+                    placeholder="Write clear details for your shopkeepers (rate change details or reason & duration of store closure)..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] disabled:opacity-60"
+                  />
+                </div>
+
+                {isOwner && (
+                  <label className="flex items-center gap-2.5 text-xs font-medium text-[#132B45] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={sendPushWithNotice}
+                      onChange={(e) => setSendPushWithNotice(e.target.checked)}
+                      className="w-4 h-4 accent-[#1D4B7A] rounded"
+                    />
+                    <span>
+                      Also send push notification to subscribed customer phones
+                    </span>
+                  </label>
+                )}
+
+                {/* Live Customer Preview */}
+                {(noticeTitle.trim() || noticeMessage.trim()) && (
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#4E657E]">
+                      Customer App Preview
+                    </p>
+                    <div
+                      className={`rounded-2xl border p-4 space-y-1.5 ${
+                        noticeType === 'store_closure'
+                          ? 'border-[#FECACA] bg-[#FEF2F2]'
+                          : noticeType === 'rate_change'
+                          ? 'border-[#E5DAC1] bg-[#FAF5E9]'
+                          : 'border-[#D5E0EC] bg-[#F6F9FC]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        {noticeType === 'store_closure' ? (
+                          <AlertTriangle className="w-4 h-4 text-[#991B1B] shrink-0" />
+                        ) : (
+                          <Megaphone className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                        )}
+                        <span
+                          className={`text-sm font-bold ${
+                            noticeType === 'store_closure'
+                              ? 'text-[#991B1B]'
+                              : 'text-[#132B45]'
+                          }`}
+                        >
+                          {noticeTitle.trim() || 'Customer Notice'}
+                        </span>
+                      </div>
+                      {noticeDuration.trim() && (
+                        <p className="text-xs font-semibold text-[#1D4B7A]">
+                          {noticeDuration.trim()}
+                        </p>
+                      )}
+                      <p className="text-xs sm:text-sm text-[#132B45] whitespace-pre-line">
+                        {noticeMessage.trim()}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {noticeFeedback && (
+                  <p
+                    role={noticeFeedback.isError ? 'alert' : 'status'}
+                    className={`text-xs font-medium rounded-xl px-4 py-3 border break-words ${
+                      noticeFeedback.isError
+                        ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                        : 'text-[#166534] bg-[#ECFDF5] border-[#A7F3D0]'
+                    }`}
+                  >
+                    {noticeFeedback.text}
+                  </p>
+                )}
+
+                {isOwner && (
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingNotice}
+                      className="flex-1 min-w-[200px] min-h-[46px] px-5 py-2.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      <Megaphone className="w-4 h-4" />
+                      {savingNotice
+                        ? 'Publishing...'
+                        : 'Publish Notice to Customers'}
+                    </button>
+
+                    {config.announcement?.enabled && (
+                      <button
+                        type="button"
+                        disabled={savingNotice}
+                        onClick={handleHideNotice}
+                        className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-xs font-semibold text-[#4E657E] hover:text-[#991B1B] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <EyeOff className="w-4 h-4" />
+                        Turn Off Notice
+                      </button>
+                    )}
+                  </div>
+                )}
+              </form>
             </div>
           </div>
         )}

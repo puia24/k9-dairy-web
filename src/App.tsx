@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   BellRing,
+  CalendarClock,
   ClipboardList,
   LogIn,
+  Megaphone,
   Settings,
   Shield,
   ShoppingBag,
@@ -51,7 +54,11 @@ import {
   triggerBrowserPushNotification,
   triggerHapticVibration,
 } from './lib/notifications';
-import { computeOrderSummary, formatINR } from './lib/pricing';
+import {
+  computeOrderSummary,
+  formatINR,
+  formatShortDateTime,
+} from './lib/pricing';
 import { ProductCard } from './components/ProductCard';
 import { CheckoutPanel } from './components/CheckoutPanel';
 import {
@@ -166,6 +173,8 @@ export default function App() {
   const cleaningOrderIdsRef = useRef<Set<string>>(new Set());
   const initializedSalesRef = useRef(false);
   const prevSalesIdsRef = useRef<Set<string>>(new Set());
+  const initializedAnnouncementRef = useRef(false);
+  const prevAnnouncementAtRef = useRef<string>('');
 
   useEffect(() => {
     teamMemberRef.current = teamMember;
@@ -274,6 +283,45 @@ export default function App() {
         if (synced) {
           setConfigSyncError(null);
         }
+
+        const ann = liveConfig.announcement;
+        const annUpdatedAt = ann?.updatedAt || '';
+        if (!initializedAnnouncementRef.current) {
+          prevAnnouncementAtRef.current = annUpdatedAt;
+          initializedAnnouncementRef.current = true;
+        } else if (
+          ann?.enabled &&
+          ann.message.trim() &&
+          annUpdatedAt &&
+          annUpdatedAt !== prevAnnouncementAtRef.current
+        ) {
+          prevAnnouncementAtRef.current = annUpdatedAt;
+          const alertTitle = ann.title || 'Customer Notice';
+          const alertBody = ann.durationLabel
+            ? `${ann.durationLabel} · ${ann.message}`
+            : ann.message;
+
+          setInAppAlert({
+            id: `announce-${annUpdatedAt}`,
+            title: alertTitle,
+            body: alertBody,
+            target: 'catalog',
+            createdAt: Date.now(),
+          });
+          triggerHapticVibration();
+          hasActivePushSubscription().then((isSubscribed) => {
+            if (!isSubscribed) {
+              triggerBrowserPushNotification({
+                title: `K9 Dairy · ${alertTitle}`,
+                body: alertBody,
+                tag: 'k9-store-notice',
+              });
+            }
+          });
+        } else {
+          prevAnnouncementAtRef.current = annUpdatedAt;
+        }
+
         if (liveConfig.defaultTheme) {
           setAppSettings((prev) => {
             if (prev.hasCustomTheme || prev.theme === liveConfig.defaultTheme) {
@@ -877,6 +925,19 @@ export default function App() {
                 >
                   Open Admin Orders
                 </button>
+              ) : inAppAlert.target === 'catalog' ? (
+                storeTab !== 'catalog' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInAppAlert(null);
+                      openStoreTab('catalog');
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#1D4B7A] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    View Notice
+                  </button>
+                )
               ) : (
                 storeTab !== 'my_orders' && (
                   <button
@@ -902,6 +963,78 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Active Customer Information / Store Announcement Banner */}
+        {config.announcement?.enabled && config.announcement.message.trim() && (() => {
+          const ann = config.announcement;
+          const isClosure = ann.type === 'store_closure';
+          const isRateChange = ann.type === 'rate_change';
+          return (
+            <section
+              aria-label="Customer Announcement"
+              className={`rounded-2xl border p-4 sm:p-5 space-y-2 ${
+                isClosure
+                  ? 'border-[#FECACA] bg-[#FEF2F2]'
+                  : isRateChange
+                  ? 'border-[#E5DAC1] bg-[#FAF5E9]'
+                  : 'border-[#D5E0EC] bg-white'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isClosure ? (
+                    <AlertTriangle className="w-4 h-4 text-[#991B1B] shrink-0" />
+                  ) : (
+                    <Megaphone className="w-4 h-4 text-[#1D4B7A] shrink-0" />
+                  )}
+                  <h2
+                    className={`text-sm sm:text-base font-bold ${
+                      isClosure ? 'text-[#991B1B]' : 'text-[#132B45]'
+                    }`}
+                  >
+                    {ann.title || 'Customer Notice'}
+                  </h2>
+                </div>
+
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    isClosure
+                      ? 'border-[#FECACA] bg-white text-[#991B1B]'
+                      : isRateChange
+                      ? 'border-[#E5DAC1] bg-white text-[#1D4B7A]'
+                      : 'border-[#D5E0EC] bg-[#F6F9FC] text-[#1D4B7A]'
+                  }`}
+                >
+                  {isClosure
+                    ? 'Store Closure Notice'
+                    : isRateChange
+                    ? 'Rate Change Notice'
+                    : 'Customer Information'}
+                </span>
+              </div>
+
+              {ann.durationLabel && (
+                <p
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                    isClosure ? 'text-[#991B1B]' : 'text-[#1D4B7A]'
+                  }`}
+                >
+                  <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                  <span>{ann.durationLabel}</span>
+                </p>
+              )}
+
+              <p className="text-xs sm:text-sm text-[#132B45] leading-relaxed whitespace-pre-line">
+                {ann.message}
+              </p>
+
+              <p className="text-[11px] text-[#4E657E]">
+                Updated {formatShortDateTime(ann.updatedAt)}
+                {ann.updatedBy ? ` · ${ann.updatedBy}` : ''}
+              </p>
+            </section>
+          );
+        })()}
 
         {storeTab === 'my_orders' ? (
           <MyOrdersPanel

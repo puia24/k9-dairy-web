@@ -177,3 +177,41 @@ input[type="number"]::-webkit-outer-spin-button {
 input[type="number"] {
   -moz-appearance: textfield;
 }
+
+/* A5 Delivery Memo Print Layout (148mm x 210mm) */
+#k9-a5-print-root {
+  display: none;
+}
+
+@page {
+  size: A5 portrait;
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+  }
+
+  body.k9-printing-a5 #root {
+    display: none !important;
+  }
+
+  body.k9-printing-a5 #k9-a5-print-root {
+    display: block !important;
+    width: 100% !important;
+    max-width: 132mm !important;
+    margin: 0 auto !important;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif !important;
+    color: #132b45 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+

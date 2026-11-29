@@ -12,13 +12,16 @@ import {
   getDocs,
   query,
   where,
+  deleteField,
 } from 'firebase/firestore';
 import {
+  AnnouncementType,
   AuthSession,
   DEFAULT_STORE_CONFIG,
   DairyOrder,
   PRODUCT_ORDER,
   SalesRecord,
+  StoreAnnouncement,
   StoreConfig,
   TeamMember,
   WholesaleUser,
@@ -128,6 +131,38 @@ export function saveCustomerUserSession(user: WholesaleUser | null) {
 
 // ---------------- Store Config ----------------
 
+function sanitizeAnnouncement(
+  raw?: Partial<StoreAnnouncement> | null
+): StoreAnnouncement | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rawType = String(raw.type || 'general');
+  const type: AnnouncementType =
+    rawType === 'rate_change' || rawType === 'store_closure'
+      ? rawType
+      : 'general';
+  const durationLabel =
+    typeof raw.durationLabel === 'string' && raw.durationLabel.trim()
+      ? raw.durationLabel.trim()
+      : undefined;
+  const updatedBy =
+    typeof raw.updatedBy === 'string' && raw.updatedBy.trim()
+      ? raw.updatedBy.trim()
+      : undefined;
+
+  return {
+    enabled: Boolean(raw.enabled),
+    type,
+    title: String(raw.title || '').trim(),
+    message: String(raw.message || '').trim(),
+    ...(durationLabel ? { durationLabel } : {}),
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt
+        : new Date().toISOString(),
+    ...(updatedBy ? { updatedBy } : {}),
+  };
+}
+
 export function mergeStoreConfig(raw?: Partial<StoreConfig> | null): StoreConfig {
   if (!raw) return DEFAULT_STORE_CONFIG;
   const mergedProducts = { ...DEFAULT_STORE_CONFIG.products };
@@ -145,6 +180,7 @@ export function mergeStoreConfig(raw?: Partial<StoreConfig> | null): StoreConfig
       };
     }
   }
+  const announcement = sanitizeAnnouncement(raw.announcement);
   return {
     isStoreOpen: raw.isStoreOpen ?? DEFAULT_STORE_CONFIG.isStoreOpen,
     upiId: raw.upiId || DEFAULT_STORE_CONFIG.upiId,
@@ -152,6 +188,7 @@ export function mergeStoreConfig(raw?: Partial<StoreConfig> | null): StoreConfig
     whatsappNumber: raw.whatsappNumber || DEFAULT_STORE_CONFIG.whatsappNumber,
     defaultTheme: raw.defaultTheme || 'classic',
     products: mergedProducts,
+    ...(announcement ? { announcement } : {}),
     updatedAt: raw.updatedAt,
   };
 }
@@ -190,10 +227,28 @@ export function subscribeStoreConfig(
 export async function saveStoreConfigToFirestore(
   config: StoreConfig
 ): Promise<{ cloudSaved: boolean; error?: string }> {
-  const payload: StoreConfig = {
-    ...config,
+  const sanitizedAnnouncement = sanitizeAnnouncement(config.announcement);
+  const { announcement: _ignored, ...restConfig } = config;
+  const payload: Record<string, unknown> = {
+    ...restConfig,
     updatedAt: new Date().toISOString(),
   };
+  if (sanitizedAnnouncement) {
+    payload.announcement = {
+      enabled: sanitizedAnnouncement.enabled,
+      type: sanitizedAnnouncement.type,
+      title: sanitizedAnnouncement.title,
+      message: sanitizedAnnouncement.message,
+      updatedAt: sanitizedAnnouncement.updatedAt,
+      ...(sanitizedAnnouncement.durationLabel
+        ? { durationLabel: sanitizedAnnouncement.durationLabel }
+        : { durationLabel: deleteField() }),
+      ...(sanitizedAnnouncement.updatedBy
+        ? { updatedBy: sanitizedAnnouncement.updatedBy }
+        : {}),
+    };
+  }
+
   try {
     await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
     return { cloudSaved: true };
@@ -202,6 +257,26 @@ export async function saveStoreConfigToFirestore(
       cloudSaved: false,
       error: formatFirebaseError(err, 'Unable to sync store settings to Firestore.'),
     };
+  }
+}
+
+export async function triggerAnnouncementPushNotify(payload: {
+  title: string;
+  body: string;
+  updatedAt: string;
+}): Promise<{ ok: boolean; sent?: number }> {
+  if (typeof fetch !== 'function') return { ok: false };
+  try {
+    const res = await fetch('/api/push/announcement', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as { ok?: boolean; sent?: number };
+    return { ok: Boolean(data.ok), sent: data.sent };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -808,13 +883,19 @@ export function subscribeSalesRecords(
 ): () => void {
   const archiveMap = new Map<string, SalesRecord>();
   const deliveredOrdersMap = new Map<string, SalesRecord>();
+  let deletedIdsMap: Record<string, boolean> = {};
+  let resetBeforeMs = 0;
 
   const emitMerged = () => {
     const merged = new Map<string, SalesRecord>();
     for (const [id, rec] of deliveredOrdersMap.entries()) {
+      if (deletedIdsMap[id]) continue;
+      const ts = rec.deliveredAtMs || rec.createdAtMs || 0;
+      if (resetBeforeMs > 0 && ts <= resetBeforeMs) continue;
       merged.set(id, rec);
     }
     for (const [id, rec] of archiveMap.entries()) {
+      if (deletedIdsMap[id]) continue;
       merged.set(id, rec);
     }
     const sorted = Array.from(merged.values()).sort(
@@ -829,10 +910,16 @@ export function subscribeSalesRecords(
     doc(db, 'settings', 'salesArchive'),
     (snap) => {
       archiveMap.clear();
+      deletedIdsMap = {};
+      resetBeforeMs = 0;
       if (snap.exists()) {
         const data = snap.data() as {
           records?: Record<string, Record<string, unknown>>;
+          deletedIds?: Record<string, boolean>;
+          resetBeforeMs?: number;
         };
+        deletedIdsMap = data?.deletedIds || {};
+        resetBeforeMs = Number(data?.resetBeforeMs || 0) || 0;
         const rawRecords = data?.records || {};
         for (const [key, raw] of Object.entries(rawRecords)) {
           if (!raw || typeof raw !== 'object') continue;
@@ -853,6 +940,7 @@ export function subscribeSalesRecords(
       deliveredOrdersMap.clear();
       for (const d of snapshot.docs) {
         const raw = d.data() as Record<string, unknown>;
+        if (raw.salesDeleted === true) continue;
         if (String(raw.status || '').toLowerCase() !== 'delivered') continue;
         const rec = normalizeSalesRecord(raw, d.id);
         deliveredOrdersMap.set(rec.orderId, rec);
@@ -883,6 +971,9 @@ export async function archiveOrderToSalesRecord(
           records: {
             [record.orderId]: record,
           },
+          deletedIds: {
+            [record.orderId]: deleteField(),
+          },
           updatedAt: new Date().toISOString(),
         },
         { merge: true }
@@ -892,6 +983,158 @@ export async function archiveOrderToSalesRecord(
     // Best-effort archive; delivered order fields on orders doc also serve as backup
   }
   return record;
+}
+
+export async function deleteSalesRecordFromFirestore(
+  orderId: string
+): Promise<{ cloudDeleted: boolean; error?: string }> {
+  const now = new Date().toISOString();
+  try {
+    await withTimeout(
+      setDoc(
+        doc(db, 'settings', 'salesArchive'),
+        {
+          records: {
+            [orderId]: deleteField(),
+          },
+          deletedIds: {
+            [orderId]: true,
+          },
+          updatedAt: now,
+        },
+        { merge: true }
+      )
+    );
+
+    // Best-effort cleanup on matching orders doc if still present
+    resolveOrderDocRef(orderId)
+      .then(({ ref, existingOrder }) => {
+        if (existingOrder) {
+          return removeOrderDocWithFallback(ref, {
+            salesDeleted: true,
+            deleted: true,
+            salesDeletedAt: now,
+          });
+        }
+        return undefined;
+      })
+      .catch(() => {});
+
+    return { cloudDeleted: true };
+  } catch (err) {
+    return {
+      cloudDeleted: false,
+      error: formatFirebaseError(
+        err,
+        'Unable to delete delivered receipt from Firestore.'
+      ),
+    };
+  }
+}
+
+export async function resetSalesRecordsInFirestore(options: {
+  orderIdsToClear?: string[];
+  resetAll?: boolean;
+}): Promise<{ cloudReset: boolean; error?: string }> {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  try {
+    const archiveRef = doc(db, 'settings', 'salesArchive');
+
+    if (options.resetAll) {
+      await withTimeout(
+        setDoc(archiveRef, {
+          records: {},
+          deletedIds: {},
+          resetBeforeMs: nowMs,
+          updatedAt: now,
+        })
+      );
+
+      // Best-effort: mark existing delivered orders docs as salesDeleted
+      getDocs(collection(db, 'orders'))
+        .then((snap) =>
+          Promise.all(
+            snap.docs.map(async (d) => {
+              const raw = d.data() as Record<string, unknown>;
+              if (String(raw.status || '').toLowerCase() === 'delivered') {
+                await removeOrderDocWithFallback(d.ref, {
+                  salesDeleted: true,
+                  deleted: true,
+                  salesDeletedAt: now,
+                });
+              }
+            })
+          )
+        )
+        .catch(() => {});
+
+      return { cloudReset: true };
+    }
+
+    const idsToClear = options.orderIdsToClear || [];
+    if (idsToClear.length === 0) {
+      return { cloudReset: true };
+    }
+
+    const snap = await withTimeout(getDoc(archiveRef));
+    const data = snap.exists()
+      ? (snap.data() as {
+          records?: Record<string, Record<string, unknown>>;
+          deletedIds?: Record<string, boolean>;
+          resetBeforeMs?: number;
+        })
+      : {};
+
+    const nextRecords: Record<string, Record<string, unknown>> = {
+      ...(data.records || {}),
+    };
+    const nextDeletedIds: Record<string, boolean> = {
+      ...(data.deletedIds || {}),
+    };
+
+    for (const id of idsToClear) {
+      delete nextRecords[id];
+      nextDeletedIds[id] = true;
+    }
+
+    await withTimeout(
+      setDoc(archiveRef, {
+        records: nextRecords,
+        deletedIds: nextDeletedIds,
+        ...(data.resetBeforeMs ? { resetBeforeMs: data.resetBeforeMs } : {}),
+        updatedAt: now,
+      })
+    );
+
+    // Best-effort: clean matching delivered orders docs
+    Promise.all(
+      idsToClear.map(async (id) => {
+        try {
+          const { ref, existingOrder } = await resolveOrderDocRef(id);
+          if (existingOrder) {
+            await removeOrderDocWithFallback(ref, {
+              salesDeleted: true,
+              deleted: true,
+              salesDeletedAt: now,
+            });
+          }
+        } catch {
+          // Ignore
+        }
+      })
+    ).catch(() => {});
+
+    return { cloudReset: true };
+  } catch (err) {
+    return {
+      cloudReset: false,
+      error: formatFirebaseError(
+        err,
+        'Unable to reset sales records in Firestore.'
+      ),
+    };
+  }
 }
 
 function isPermissionDeniedError(err: unknown): boolean {

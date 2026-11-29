@@ -6,7 +6,7 @@ export interface InAppNotification {
   id: string;
   title: string;
   body: string;
-  target: 'admin_orders' | 'my_orders';
+  target: 'admin_orders' | 'my_orders' | 'catalog';
   createdAt: number;
 }
 

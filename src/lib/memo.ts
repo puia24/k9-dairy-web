@@ -18,15 +18,18 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+/**
+ * Generates an A5-proportioned (148mm x 210mm -> 1180 x 1674 px) PNG Delivery Memo.
+ */
 export async function generateDeliveryMemoBlob(
   record: SalesRecord
 ): Promise<Blob | null> {
   if (typeof document === 'undefined') return null;
 
   const items = record.items || [];
-  const width = 840;
-  const rowHeight = 54;
-  const height = Math.max(760, 560 + items.length * rowHeight);
+  const width = 1180;
+  const rowHeight = 76;
+  const height = Math.max(1674, 1180 + items.length * rowHeight);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -34,182 +37,214 @@ export async function generateDeliveryMemoBlob(
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Background
-  ctx.fillStyle = '#F6F9FC';
+  // White A5 sheet background
+  ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  // Outer card
-  drawRoundedRect(ctx, 28, 28, width - 56, height - 56, 24);
+  // Outer crisp border
+  drawRoundedRect(ctx, 36, 36, width - 72, height - 72, 24);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.strokeStyle = '#D5E0EC';
   ctx.stroke();
 
   // Header band
-  drawRoundedRect(ctx, 28, 28, width - 56, 132, 24);
+  drawRoundedRect(ctx, 36, 36, width - 72, 168, 24);
   ctx.fillStyle = '#1D4B7A';
   ctx.fill();
-  ctx.fillRect(28, 120, width - 56, 40);
+  ctx.fillRect(36, 152, width - 72, 52);
 
   ctx.fillStyle = '#FAF5E9';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText('K9 DAIRY DELIGHTS', 64, 86);
+  ctx.font = 'bold 46px sans-serif';
+  ctx.fillText('K9 DAIRY DELIGHTS', 82, 110);
 
   ctx.fillStyle = '#D5E0EC';
-  ctx.font = '600 18px sans-serif';
-  ctx.fillText('OFFICIAL WHOLESALE DELIVERY MEMO', 64, 122);
+  ctx.font = '600 23px sans-serif';
+  ctx.fillText('OFFICIAL WHOLESALE DELIVERY MEMO (A5)', 82, 154);
 
-  // Paid badge in header
-  drawRoundedRect(ctx, width - 220, 62, 156, 48, 12);
+  // Status badge in header
+  drawRoundedRect(ctx, width - 270, 78, 190, 56, 14);
   ctx.fillStyle = '#DCFCE7';
   ctx.fill();
   ctx.fillStyle = '#166534';
-  ctx.font = 'bold 18px sans-serif';
+  ctx.font = 'bold 22px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('DELIVERED', width - 142, 92);
+  ctx.fillText(
+    record.cashCollected ? 'PAID & DELIVERED' : 'DELIVERED',
+    width - 175,
+    114
+  );
   ctx.textAlign = 'left';
 
-  // Meta band
-  drawRoundedRect(ctx, 56, 186, width - 112, 134, 16);
+  // Customer & Order Meta Box
+  drawRoundedRect(ctx, 76, 240, width - 152, 194, 18);
   ctx.fillStyle = '#FAF5E9';
   ctx.fill();
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 2;
   ctx.strokeStyle = '#E5DAC1';
   ctx.stroke();
 
   ctx.fillStyle = '#4E657E';
-  ctx.font = '600 15px sans-serif';
-  ctx.fillText('MEMO / ORDER ID', 80, 218);
-  ctx.fillText('DELIVERED ON', 440, 218);
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText('MEMO / ORDER ID', 108, 282);
+  ctx.fillText('DELIVERED DATE & TIME', 620, 282);
 
   ctx.fillStyle = '#132B45';
-  ctx.font = 'bold 21px monospace';
-  ctx.fillText(`#${record.orderId}`, 80, 246);
-  ctx.font = 'bold 19px sans-serif';
+  ctx.font = 'bold 28px monospace';
+  ctx.fillText(`#${record.orderId}`, 108, 320);
+  ctx.font = 'bold 24px sans-serif';
   ctx.fillText(
     formatShortDateTime(record.deliveredAt || record.createdAt),
-    440,
-    246
+    620,
+    320
   );
 
   ctx.fillStyle = '#4E657E';
-  ctx.font = '600 15px sans-serif';
-  ctx.fillText('SHOP / CUSTOMER', 80, 280);
-  ctx.fillText('DELIVERY ADDRESS / PHONE', 440, 280);
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText('SHOP / CUSTOMER', 108, 368);
+  ctx.fillText('ADDRESS / MOBILE / PAYMENT', 620, 368);
 
   ctx.fillStyle = '#132B45';
-  ctx.font = 'bold 18px sans-serif';
+  ctx.font = 'bold 24px sans-serif';
   const shopLabel = record.ownerName
     ? `${record.customerName} (${record.ownerName})`
     : record.customerName;
-  ctx.fillText(shopLabel.slice(0, 32), 80, 305);
-  ctx.font = '500 17px sans-serif';
+  ctx.fillText(shopLabel.slice(0, 32), 108, 404);
+  ctx.font = '600 22px sans-serif';
   ctx.fillText(
-    `${record.deliveryAddress || 'Aizawl'} · ${record.phone}`.slice(0, 36),
-    440,
-    305
+    `${record.deliveryAddress || 'Aizawl'} · ${record.phone} · ${
+      record.paymentMode
+    }`.slice(0, 40),
+    620,
+    404
   );
 
   // Table header
-  let y = 358;
+  let y = 476;
   ctx.fillStyle = '#EAF0F6';
-  drawRoundedRect(ctx, 56, y, width - 112, 44, 10);
+  drawRoundedRect(ctx, 76, y, width - 152, 58, 12);
   ctx.fill();
 
   ctx.fillStyle = '#132B45';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('ITEM', 76, y + 28);
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('ITEM DESCRIPTION', 104, y + 36);
   ctx.textAlign = 'right';
-  ctx.fillText('QTY', 500, y + 28);
-  ctx.fillText('RATE', 620, y + 28);
-  ctx.fillText('AMOUNT', width - 76, y + 28);
+  ctx.fillText('QTY', 690, y + 36);
+  ctx.fillText('RATE', 865, y + 36);
+  ctx.fillText('AMOUNT', width - 104, y + 36);
   ctx.textAlign = 'left';
 
-  y += 56;
+  y += 74;
 
   // Line items
   for (const item of items) {
     ctx.fillStyle = '#132B45';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(item.name, 76, y + 24);
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText(item.name, 104, y + 32);
     if (item.bulkApplied) {
       ctx.fillStyle = '#166534';
-      ctx.font = '600 13px sans-serif';
-      ctx.fillText('20+ Bulk Rate', 76, y + 43);
+      ctx.font = '600 17px sans-serif';
+      ctx.fillText('20+ Cup Bulk Rate Applied', 104, y + 58);
     }
 
-    ctx.fillStyle = '#132B45';
-    ctx.font = '600 18px monospace';
+    ctx.fillStyle = '#1D4B7A';
+    ctx.font = 'bold 25px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`${item.quantity} cups`, 500, y + 26);
-    ctx.fillText(`Rs ${item.unitPrice}`, 620, y + 26);
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText(`Rs ${item.lineTotal}`, width - 76, y + 26);
+    ctx.fillText(`${item.quantity} cups`, 690, y + 34);
+    ctx.fillStyle = '#132B45';
+    ctx.font = '600 22px monospace';
+    ctx.fillText(`Rs ${item.unitPrice}`, 865, y + 34);
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText(`Rs ${item.lineTotal}`, width - 104, y + 34);
     ctx.textAlign = 'left';
 
     ctx.strokeStyle = '#EAF0F6';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(56, y + rowHeight - 4);
-    ctx.lineTo(width - 56, y + rowHeight - 4);
+    ctx.moveTo(76, y + rowHeight - 4);
+    ctx.lineTo(width - 76, y + rowHeight - 4);
     ctx.stroke();
 
     y += rowHeight;
   }
 
-  y += 18;
+  y += 28;
 
   // Totals
   if (record.bulkSavings > 0) {
     ctx.fillStyle = '#4E657E';
-    ctx.font = '500 17px sans-serif';
-    ctx.fillText('Regular Wholesale Subtotal', 76, y);
+    ctx.font = '600 22px sans-serif';
+    ctx.fillText('Regular Wholesale Subtotal', 104, y);
     ctx.textAlign = 'right';
-    ctx.fillText(`Rs ${record.subtotalRegular}`, width - 76, y);
+    ctx.fillText(`Rs ${record.subtotalRegular}`, width - 104, y);
     ctx.textAlign = 'left';
-    y += 30;
+    y += 40;
 
     ctx.fillStyle = '#166534';
-    ctx.font = '600 17px sans-serif';
-    ctx.fillText('Wholesale 20+ Cup Savings', 76, y);
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText('Wholesale 20+ Cup Bulk Savings', 104, y);
     ctx.textAlign = 'right';
-    ctx.fillText(`-Rs ${record.bulkSavings}`, width - 76, y);
+    ctx.fillText(`-Rs ${record.bulkSavings}`, width - 104, y);
     ctx.textAlign = 'left';
-    y += 34;
+    y += 46;
   }
 
-  drawRoundedRect(ctx, 56, y, width - 112, 68, 14);
+  drawRoundedRect(ctx, 76, y, width - 152, 88, 16);
   ctx.fillStyle = '#1D4B7A';
   ctx.fill();
 
   ctx.fillStyle = '#FAF5E9';
-  ctx.font = 'bold 20px sans-serif';
+  ctx.font = 'bold 26px sans-serif';
   ctx.fillText(
     `TOTAL (${record.totalCups} CUPS) · ${
       record.cashCollected ? 'PAID' : 'DELIVERED'
     }`,
-    80,
-    y + 42
+    108,
+    y + 54
   );
   ctx.textAlign = 'right';
-  ctx.font = 'bold 28px monospace';
-  ctx.fillText(`Rs ${record.totalAmount}`, width - 80, y + 44);
+  ctx.font = 'bold 36px monospace';
+  ctx.fillText(`Rs ${record.totalAmount}`, width - 108, y + 56);
   ctx.textAlign = 'left';
 
-  y += 98;
+  // Signature & Footer positioned near bottom of A5 page
+  const footerY = height - 210;
+  ctx.fillStyle = '#4E657E';
+  ctx.font = '600 20px sans-serif';
+  if (record.cashCollectedBy) {
+    ctx.fillText(
+      `Confirmed & Collected by: ${record.cashCollectedBy}`,
+      84,
+      footerY - 36
+    );
+  }
+
+  ctx.strokeStyle = '#94A3B8';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(84, footerY + 60);
+  ctx.lineTo(420, footerY + 60);
+  ctx.moveTo(width - 420, footerY + 60);
+  ctx.lineTo(width - 84, footerY + 60);
+  ctx.stroke();
 
   ctx.fillStyle = '#4E657E';
-  ctx.font = '500 15px sans-serif';
-  if (record.cashCollectedBy) {
-    ctx.fillText(`Confirmed & Collected by: ${record.cashCollectedBy}`, 64, y);
-    y += 24;
-  }
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText('Receiver Signature', 84, footerY + 90);
+  ctx.textAlign = 'right';
+  ctx.fillText('K9 Dairy Delights · Authorized', width - 84, footerY + 90);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 18px sans-serif';
+  ctx.textAlign = 'center';
   ctx.fillText(
     'Thank you for choosing K9 Dairy Delights Wholesale Supply.',
-    64,
-    y
+    width / 2,
+    height - 64
   );
+  ctx.textAlign = 'left';
 
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), 'image/png');
@@ -218,8 +253,8 @@ export async function generateDeliveryMemoBlob(
 
 export function buildTextMemo(record: SalesRecord): string {
   const lines = [
-    'K9 DAIRY DELIGHTS — DELIVERY MEMO',
-    '====================================',
+    'K9 DAIRY DELIGHTS — DELIVERY MEMO (A5)',
+    '======================================',
     `Order ID   : #${record.orderId}`,
     `Shop Name  : ${record.customerName}${
       record.ownerName ? ` (${record.ownerName})` : ''
@@ -227,14 +262,14 @@ export function buildTextMemo(record: SalesRecord): string {
     `Phone      : ${record.phone}`,
     `Address    : ${record.deliveryAddress}`,
     `Delivered  : ${formatShortDateTime(record.deliveredAt || record.createdAt)}`,
-    '------------------------------------',
+    '--------------------------------------',
     ...record.items.map(
       (i) =>
         `${i.name} x ${i.quantity} @ ${formatINR(i.unitPrice)} = ${formatINR(
           i.lineTotal
         )}${i.bulkApplied ? ' (Bulk)' : ''}`
     ),
-    '------------------------------------',
+    '--------------------------------------',
     ...(record.bulkSavings > 0
       ? [`Bulk Savings: -${formatINR(record.bulkSavings)}`]
       : []),
@@ -243,7 +278,7 @@ export function buildTextMemo(record: SalesRecord): string {
     ...(record.cashCollectedBy
       ? [`Collected  : ${record.cashCollectedBy}`]
       : []),
-    '====================================',
+    '======================================',
   ];
   return lines.join('\n');
 }
@@ -254,7 +289,7 @@ export async function downloadDeliveryMemo(record: SalesRecord): Promise<void> {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `K9-Memo-${record.orderId}.png`;
+    link.download = `K9-A5-Memo-${record.orderId}.png`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -268,9 +303,374 @@ export async function downloadDeliveryMemo(record: SalesRecord): Promise<void> {
   const url = URL.createObjectURL(textBlob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `K9-Memo-${record.orderId}.txt`;
+  link.download = `K9-A5-Memo-${record.orderId}.txt`;
   document.body.appendChild(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  styles?: Partial<CSSStyleDeclaration>,
+  textContent?: string
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (styles) {
+    Object.assign(node.style, styles);
+  }
+  if (textContent !== undefined) {
+    node.textContent = textContent;
+  }
+  return node;
+}
+
+/**
+ * Opens the browser/system print dialog formatted for A5 portrait paper (148mm x 210mm).
+ */
+export function printDeliveryMemo(record: SalesRecord): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+  const existing = document.getElementById('k9-a5-print-root');
+  if (existing) existing.remove();
+
+  const root = createEl('div');
+  root.id = 'k9-a5-print-root';
+
+  const sheet = createEl('div', {
+    border: '1.5px solid #cbd5e1',
+    borderRadius: '10px',
+    padding: '12px 14px',
+    backgroundColor: '#ffffff',
+    color: '#132b45',
+    fontSize: '10.5pt',
+    lineHeight: '1.38',
+    boxSizing: 'border-box',
+  });
+
+  // Header
+  const header = createEl('div', {
+    backgroundColor: '#1d4b7a',
+    color: '#faf5e9',
+    padding: '10px 12px',
+    borderRadius: '8px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: '10px',
+  });
+
+  const brandBlock = createEl('div');
+  brandBlock.appendChild(
+    createEl(
+      'div',
+      { fontWeight: '800', fontSize: '14pt', letterSpacing: '-0.01em' },
+      'K9 DAIRY DELIGHTS'
+    )
+  );
+  brandBlock.appendChild(
+    createEl(
+      'div',
+      { fontSize: '8pt', color: '#d5e0ec', fontWeight: '600', marginTop: '2px' },
+      'OFFICIAL WHOLESALE DELIVERY MEMO (A5)'
+    )
+  );
+  header.appendChild(brandBlock);
+
+  const statusPill = createEl(
+    'div',
+    {
+      backgroundColor: '#dcfce7',
+      color: '#166534',
+      fontWeight: '800',
+      fontSize: '8.5pt',
+      padding: '4px 8px',
+      borderRadius: '6px',
+      whiteSpace: 'nowrap',
+    },
+    record.cashCollected ? 'PAID & DELIVERED' : 'DELIVERED'
+  );
+  header.appendChild(statusPill);
+  sheet.appendChild(header);
+
+  // Meta Info Box
+  const metaBox = createEl('div', {
+    backgroundColor: '#faf5e9',
+    border: '1px solid #e5dac1',
+    borderRadius: '8px',
+    padding: '8px 10px',
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: '6px 12px',
+    marginBottom: '10px',
+    fontSize: '8.5pt',
+  });
+
+  const addMetaCell = (label: string, value: string, mono = false) => {
+    const cell = createEl('div');
+    cell.appendChild(
+      createEl(
+        'div',
+        { color: '#4e657e', fontSize: '7.5pt', fontWeight: '700' },
+        label
+      )
+    );
+    cell.appendChild(
+      createEl(
+        'div',
+        {
+          color: '#132b45',
+          fontWeight: '700',
+          fontFamily: mono ? 'monospace' : 'inherit',
+          marginTop: '1px',
+        },
+        value
+      )
+    );
+    metaBox.appendChild(cell);
+  };
+
+  addMetaCell('MEMO / ORDER ID', `#${record.orderId}`, true);
+  addMetaCell(
+    'DELIVERED ON',
+    formatShortDateTime(record.deliveredAt || record.createdAt)
+  );
+  addMetaCell(
+    'SHOP / CUSTOMER',
+    record.ownerName
+      ? `${record.customerName} (${record.ownerName})`
+      : record.customerName
+  );
+  addMetaCell(
+    'ADDRESS / PHONE',
+    `${record.deliveryAddress || 'Aizawl'} · ${record.phone} (${
+      record.paymentMode
+    })`
+  );
+  sheet.appendChild(metaBox);
+
+  // Items Table
+  const table = createEl('table', {
+    width: '100%',
+    borderCollapse: 'collapse',
+    marginBottom: '10px',
+    fontSize: '9.5pt',
+  });
+
+  const thead = createEl('thead');
+  const headRow = createEl('tr', {
+    backgroundColor: '#eaf0f6',
+    color: '#132b45',
+  });
+  const headers: Array<{ label: string; align: 'left' | 'right' }> = [
+    { label: 'ITEM', align: 'left' },
+    { label: 'QTY', align: 'right' },
+    { label: 'RATE', align: 'right' },
+    { label: 'AMOUNT', align: 'right' },
+  ];
+  for (const h of headers) {
+    headRow.appendChild(
+      createEl(
+        'th',
+        {
+          textAlign: h.align,
+          padding: '6px 8px',
+          fontSize: '8pt',
+          fontWeight: '800',
+          borderBottom: '1.5px solid #cbd5e1',
+        },
+        h.label
+      )
+    );
+  }
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = createEl('tbody');
+  for (const item of record.items || []) {
+    const tr = createEl('tr');
+    const nameTd = createEl('td', {
+      padding: '7px 8px',
+      borderBottom: '1px solid #e2e8f0',
+      fontWeight: '700',
+    });
+    nameTd.appendChild(createEl('div', undefined, item.name));
+    if (item.bulkApplied) {
+      nameTd.appendChild(
+        createEl(
+          'div',
+          { fontSize: '7.5pt', color: '#166534', fontWeight: '600' },
+          '20+ Bulk Rate'
+        )
+      );
+    }
+
+    tr.appendChild(nameTd);
+    tr.appendChild(
+      createEl(
+        'td',
+        {
+          padding: '7px 8px',
+          borderBottom: '1px solid #e2e8f0',
+          textAlign: 'right',
+          fontWeight: '800',
+          fontFamily: 'monospace',
+          color: '#1d4b7a',
+        },
+        `${item.quantity} cups`
+      )
+    );
+    tr.appendChild(
+      createEl(
+        'td',
+        {
+          padding: '7px 8px',
+          borderBottom: '1px solid #e2e8f0',
+          textAlign: 'right',
+          fontFamily: 'monospace',
+        },
+        formatINR(item.unitPrice)
+      )
+    );
+    tr.appendChild(
+      createEl(
+        'td',
+        {
+          padding: '7px 8px',
+          borderBottom: '1px solid #e2e8f0',
+          textAlign: 'right',
+          fontWeight: '700',
+          fontFamily: 'monospace',
+        },
+        formatINR(item.lineTotal)
+      )
+    );
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  sheet.appendChild(table);
+
+  // Bulk Savings if any
+  if (record.bulkSavings > 0) {
+    const subRow = createEl('div', {
+      display: 'flex',
+      justifyContent: 'space-between',
+      fontSize: '8.5pt',
+      color: '#4e657e',
+      marginBottom: '3px',
+    });
+    subRow.appendChild(createEl('span', undefined, 'Regular Wholesale Subtotal'));
+    subRow.appendChild(
+      createEl('span', { fontFamily: 'monospace' }, formatINR(record.subtotalRegular))
+    );
+    sheet.appendChild(subRow);
+
+    const savRow = createEl('div', {
+      display: 'flex',
+      justifyContent: 'space-between',
+      fontSize: '8.5pt',
+      color: '#166534',
+      fontWeight: '700',
+      marginBottom: '8px',
+    });
+    savRow.appendChild(createEl('span', undefined, 'Wholesale 20+ Cup Savings'));
+    savRow.appendChild(
+      createEl('span', { fontFamily: 'monospace' }, `-${formatINR(record.bulkSavings)}`)
+    );
+    sheet.appendChild(savRow);
+  }
+
+  // Grand Total Bar
+  const totalBar = createEl('div', {
+    backgroundColor: '#1d4b7a',
+    color: '#faf5e9',
+    borderRadius: '8px',
+    padding: '9px 12px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: '14px',
+  });
+  totalBar.appendChild(
+    createEl(
+      'span',
+      { fontWeight: '700', fontSize: '9.5pt' },
+      `TOTAL (${record.totalCups} CUPS) · ${
+        record.cashCollected ? 'PAID' : 'DELIVERED'
+      }`
+    )
+  );
+  totalBar.appendChild(
+    createEl(
+      'span',
+      { fontWeight: '800', fontSize: '13pt', fontFamily: 'monospace' },
+      formatINR(record.totalAmount)
+    )
+  );
+  sheet.appendChild(totalBar);
+
+  if (record.cashCollectedBy) {
+    sheet.appendChild(
+      createEl(
+        'div',
+        { fontSize: '8pt', color: '#4e657e', marginBottom: '14px' },
+        `Confirmed & Collected by: ${record.cashCollectedBy}`
+      )
+    );
+  }
+
+  // Signature Footer
+  const sigRow = createEl('div', {
+    display: 'flex',
+    justifyContent: 'space-between',
+    gap: '24px',
+    marginTop: '18px',
+    paddingTop: '12px',
+    fontSize: '8pt',
+    color: '#4e657e',
+  });
+
+  const makeSig = (label: string, alignRight = false) => {
+    const box = createEl('div', {
+      flex: '1',
+      borderTop: '1px solid #94a3b8',
+      paddingTop: '4px',
+      textAlign: alignRight ? 'right' : 'left',
+      fontWeight: '600',
+    }, label);
+    return box;
+  };
+  sigRow.appendChild(makeSig('Receiver Signature'));
+  sigRow.appendChild(makeSig('K9 Dairy Delights · Authorized', true));
+  sheet.appendChild(sigRow);
+
+  sheet.appendChild(
+    createEl(
+      'div',
+      {
+        marginTop: '10px',
+        textAlign: 'center',
+        fontSize: '7.5pt',
+        color: '#64748b',
+      },
+      'Thank you for choosing K9 Dairy Delights Wholesale Supply.'
+    )
+  );
+
+  root.appendChild(sheet);
+  document.body.appendChild(root);
+  document.body.classList.add('k9-printing-a5');
+
+  const cleanup = () => {
+    document.body.classList.remove('k9-printing-a5');
+    root.remove();
+    window.removeEventListener('afterprint', cleanup);
+  };
+
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(cleanup, 60000);
+
+  requestAnimationFrame(() => {
+    window.print();
+  });
 }

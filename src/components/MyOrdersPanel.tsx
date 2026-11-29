@@ -9,6 +9,7 @@ import {
   FileText,
   MessageCircle,
   Package,
+  Printer,
   Trash2,
   X,
   XCircle,
@@ -28,7 +29,7 @@ import {
   subscribeLiveOrders,
   subscribeSalesRecords,
 } from '../lib/firebase';
-import { downloadDeliveryMemo } from '../lib/memo';
+import { downloadDeliveryMemo, printDeliveryMemo } from '../lib/memo';
 import { PushPermissionState } from '../lib/notifications';
 import {
   buildWhatsAppOrderUrl,
@@ -571,12 +572,21 @@ export function MyOrdersPanel({
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
+                          onClick={() => printDeliveryMemo(record)}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] active:bg-[#153A60] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print A5 Memo
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={isDownloading}
                           onClick={() => handleDownloadMemo(record)}
-                          className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] active:bg-[#153A60] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] disabled:opacity-60 text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          {isDownloading ? 'Preparing Memo...' : 'Download Memo'}
+                          <Download className="w-3.5 h-3.5 text-[#1D4B7A]" />
+                          {isDownloading ? 'Preparing...' : 'Download PNG'}
                         </button>
 
                         <button
@@ -585,7 +595,7 @@ export function MyOrdersPanel({
                           className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <FileText className="w-3.5 h-3.5 text-[#1D4B7A]" />
-                          Preview Memo
+                          Preview
                         </button>
                       </div>
 
@@ -599,7 +609,7 @@ export function MyOrdersPanel({
                               }
                               className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                             >
-                              Confirm Hide
+                              Confirm Delete
                             </button>
                             <button
                               type="button"
@@ -731,7 +741,7 @@ export function MyOrdersPanel({
                 </p>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setPreviewMemo(null)}
@@ -743,12 +753,20 @@ export function MyOrdersPanel({
                   type="button"
                   disabled={downloadingMemoId === previewMemo.orderId}
                   onClick={() => handleDownloadMemo(previewMemo)}
-                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E5DAC1] bg-[#FAF5E9] hover:bg-[#F4E8CF] text-[#132B45] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 text-[#1D4B7A]" />
                   {downloadingMemoId === previewMemo.orderId
                     ? 'Downloading...'
-                    : 'Download PNG Memo'}
+                    : 'Download PNG'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printDeliveryMemo(previewMemo)}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print A5 Memo
                 </button>
               </div>
             </div>

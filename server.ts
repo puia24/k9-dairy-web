@@ -369,7 +369,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  await ensureVapidReady().catch(() => {});
+  ensureVapidReady().catch(() => {});
   startFirestorePushListeners();
 
   app.get('/api/push/vapid-public-key', async (_req, res) => {
@@ -525,6 +525,45 @@ async function startServer() {
       res.json({ ok: true });
     } catch {
       res.json({ ok: false });
+    }
+  });
+
+  app.post('/api/push/announcement', async (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        body?: string;
+        updatedAt?: string;
+      };
+      const title = String(body?.title || 'K9 Dairy Delights · Notice').trim().slice(0, 120);
+      const messageBody = String(body?.body || '').trim().slice(0, 400);
+      if (!messageBody) {
+        res.status(400).json({ ok: false, error: 'Announcement message is required.' });
+        return;
+      }
+
+      const dedupeKey = `announce:${String(body?.updatedAt || Date.now())}`;
+      if (isDuplicateEvent(dedupeKey)) {
+        res.json({ ok: true, sent: 0, deduped: true });
+        return;
+      }
+
+      const targets = Array.from(subscriptionsMap.values());
+      const result = await dispatchWebPush(targets, {
+        title,
+        body: messageBody,
+        tag: 'k9-store-notice',
+        url: '/',
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to broadcast announcement push',
+      });
     }
   });
 

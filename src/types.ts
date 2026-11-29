@@ -29,6 +29,18 @@ export interface ProductConfig {
   image: string;
 }
 
+export type AnnouncementType = 'rate_change' | 'store_closure' | 'general';
+
+export interface StoreAnnouncement {
+  enabled: boolean;
+  type: AnnouncementType;
+  title: string;
+  message: string;
+  durationLabel?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface StoreConfig {
   isStoreOpen: boolean;
   upiId: string;
@@ -36,6 +48,7 @@ export interface StoreConfig {
   whatsappNumber: string;
   defaultTheme?: AppThemeId;
   products: Record<ProductId, ProductConfig>;
+  announcement?: StoreAnnouncement;
   updatedAt?: string;
 }
 
