@@ -125,6 +125,62 @@ type OrderFilter =
   | 'cash_collected'
   | 'cancelled';
 
+interface CalendarDateOption {
+  iso: string;
+  shortLabel: string;
+  dropdownLabel: string;
+}
+
+function getClosureCalendarOptions(days = 30): CalendarDateOption[] {
+  const list: CalendarDateOption[] = [];
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  for (let i = 0; i < days; i += 1) {
+    const d = new Date(today);
+    d.setDate(today.getDate() + i);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    const shortLabel = new Intl.DateTimeFormat('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }).format(d);
+    const weekday = new Intl.DateTimeFormat('en-IN', {
+      weekday: 'short',
+    }).format(d);
+    const dayTag = i === 0 ? 'Today · ' : i === 1 ? 'Tomorrow · ' : '';
+    list.push({
+      iso,
+      shortLabel,
+      dropdownLabel: `${dayTag}${weekday}, ${shortLabel}`,
+    });
+  }
+  return list;
+}
+
+function formatClosureDurationLabel(
+  fromIso: string,
+  toIso: string,
+  options: CalendarDateOption[]
+): string {
+  const fromOpt = options.find((o) => o.iso === fromIso);
+  const toOpt = options.find((o) => o.iso === toIso);
+  if (!fromOpt) return '';
+  if (!toOpt || fromIso >= toIso) {
+    return `Closed on ${fromOpt.shortLabel} (1 day)`;
+  }
+  const startMs = Date.parse(`${fromIso}T00:00:00`);
+  const endMs = Date.parse(`${toIso}T00:00:00`);
+  const diffDays =
+    Number.isFinite(startMs) && Number.isFinite(endMs)
+      ? Math.max(1, Math.round((endMs - startMs) / 86400000) + 1)
+      : 1;
+  return `Closed: ${fromOpt.shortLabel} – ${toOpt.shortLabel} (${diffDays} days)`;
+}
+
 export function AdminPanel({
   currentMember,
   config,
@@ -217,11 +273,18 @@ export function AdminPanel({
   } | null>(null);
 
   // Customer Notice & Broadcast state
+  const closureCalendarOptions = getClosureCalendarOptions(30);
   const [noticeType, setNoticeType] = useState<AnnouncementType>(
     () => config.announcement?.type || 'rate_change'
   );
   const [noticeTitle, setNoticeTitle] = useState<string>(
     () => config.announcement?.title || ''
+  );
+  const [closureFromDate, setClosureFromDate] = useState<string>(
+    () => closureCalendarOptions[0]?.iso || ''
+  );
+  const [closureToDate, setClosureToDate] = useState<string>(
+    () => closureCalendarOptions[1]?.iso || closureCalendarOptions[0]?.iso || ''
   );
   const [noticeDuration, setNoticeDuration] = useState<string>(
     () => config.announcement?.durationLabel || ''
@@ -473,6 +536,15 @@ export function AdminPanel({
     );
   };
 
+  const updateClosureDateRange = (nextFrom: string, nextTo: string) => {
+    const safeTo = nextTo < nextFrom ? nextFrom : nextTo;
+    setClosureFromDate(nextFrom);
+    setClosureToDate(safeTo);
+    setNoticeDuration(
+      formatClosureDurationLabel(nextFrom, safeTo, closureCalendarOptions)
+    );
+  };
+
   const applyNoticeTemplate = (templateType: AnnouncementType) => {
     setNoticeType(templateType);
     setNoticeFeedback(null);
@@ -483,8 +555,14 @@ export function AdminPanel({
         'Customer zahawm tak te u, bungrua siamna man san avangin Sweet Dhoi / Plain Dhoi / Rasmalai rate thlak danglam a ni dawn tih kan rawn hriattir lawk che u a ni.'
       );
     } else if (templateType === 'store_closure') {
+      const startIso = closureCalendarOptions[0]?.iso || '';
+      const endIso = closureCalendarOptions[1]?.iso || startIso;
       setNoticeTitle('Store Khar Hriattirna');
-      setNoticeDuration('Khar hun chhung: ... atanga ... thleng');
+      setClosureFromDate(startIso);
+      setClosureToDate(endIso);
+      setNoticeDuration(
+        formatClosureDurationLabel(startIso, endIso, closureCalendarOptions)
+      );
       setNoticeMessage(
         'Customer zahawm tak te u, harsatna eng emaw avangin kan dawr khar rih a ngai dawn a. Khawngaihin a chung hun chhung tarlan chhung hian min lo nghak hram dawn nia.'
       );
@@ -2107,9 +2185,22 @@ export function AdminPanel({
                       id="notice-type"
                       disabled={!isOwner}
                       value={noticeType}
-                      onChange={(e) =>
-                        setNoticeType(e.target.value as AnnouncementType)
-                      }
+                      onChange={(e) => {
+                        const nextType = e.target.value as AnnouncementType;
+                        setNoticeType(nextType);
+                        if (
+                          nextType === 'store_closure' &&
+                          (!noticeDuration || noticeDuration.includes('...'))
+                        ) {
+                          setNoticeDuration(
+                            formatClosureDurationLabel(
+                              closureFromDate,
+                              closureToDate,
+                              closureCalendarOptions
+                            )
+                          );
+                        }
+                      }}
                       className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm font-medium text-[#132B45] disabled:opacity-60"
                     >
                       <option value="rate_change">
@@ -2122,24 +2213,89 @@ export function AdminPanel({
                     </select>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="notice-duration"
-                      className="block text-xs font-semibold text-[#132B45] mb-1.5"
-                    >
-                      Duration / Effective Date (Optional)
-                    </label>
-                    <input
-                      id="notice-duration"
-                      type="text"
-                      disabled={!isOwner}
-                      value={noticeDuration}
-                      onChange={(e) => setNoticeDuration(e.target.value)}
-                      placeholder="e.g. Closed 30 Nov – 2 Dec · or Effective 1 Dec"
-                      className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] disabled:opacity-60"
-                    />
-                  </div>
+                  {noticeType !== 'store_closure' ? (
+                    <div>
+                      <label
+                        htmlFor="notice-duration"
+                        className="block text-xs font-semibold text-[#132B45] mb-1.5"
+                      >
+                        Effective Date / Timing (Optional)
+                      </label>
+                      <input
+                        id="notice-duration"
+                        type="text"
+                        disabled={!isOwner}
+                        value={noticeDuration}
+                        onChange={(e) => setNoticeDuration(e.target.value)}
+                        placeholder="e.g. Effective 1 Dec 2026"
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] text-sm text-[#132B45] disabled:opacity-60"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex items-end">
+                      <div className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-xs font-semibold text-[#991B1B] flex items-center gap-2">
+                        <CalendarClock className="w-4 h-4 shrink-0" />
+                        <span className="truncate">
+                          {noticeDuration || 'Select closure dates below'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {noticeType === 'store_closure' && (
+                  <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/60 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="closure-from-date"
+                        className="block text-xs font-semibold text-[#991B1B] mb-1.5"
+                      >
+                        Closed From (Calendar Date)
+                      </label>
+                      <select
+                        id="closure-from-date"
+                        disabled={!isOwner}
+                        value={closureFromDate}
+                        onChange={(e) =>
+                          updateClosureDateRange(e.target.value, closureToDate)
+                        }
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-[#FECACA] bg-white text-sm font-medium text-[#132B45] disabled:opacity-60"
+                      >
+                        {closureCalendarOptions.map((opt) => (
+                          <option key={opt.iso} value={opt.iso}>
+                            {opt.dropdownLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="closure-to-date"
+                        className="block text-xs font-semibold text-[#991B1B] mb-1.5"
+                      >
+                        Closed Until (Calendar Date)
+                      </label>
+                      <select
+                        id="closure-to-date"
+                        disabled={!isOwner}
+                        value={closureToDate < closureFromDate ? closureFromDate : closureToDate}
+                        onChange={(e) =>
+                          updateClosureDateRange(closureFromDate, e.target.value)
+                        }
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-[#FECACA] bg-white text-sm font-medium text-[#132B45] disabled:opacity-60"
+                      >
+                        {closureCalendarOptions
+                          .filter((opt) => opt.iso >= closureFromDate)
+                          .map((opt) => (
+                            <option key={opt.iso} value={opt.iso}>
+                              {opt.dropdownLabel}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label

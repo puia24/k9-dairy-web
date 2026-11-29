@@ -742,15 +742,15 @@ export function MyOrdersPanel({
               )}
 
               <div className="pt-2 grid grid-cols-2 gap-6 items-end text-[11px] text-[#4E657E]">
-                <div>
+                <div className="text-center">
                   <div className="h-11" />
-                  <div className="border-t border-[#94A3B8] pt-1 font-semibold">
+                  <div className="border-t border-[#94A3B8] pt-1 font-semibold text-center">
                     Receiver Signature
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="h-11 flex items-end justify-end pb-0.5">
-                    <div className="k9-qr-frame bg-white rounded px-1.5 inline-flex items-end justify-end">
+                <div className="text-center">
+                  <div className="h-11 flex items-end justify-center pb-0.5">
+                    <div className="k9-qr-frame bg-white rounded px-1.5 inline-flex items-end justify-center">
                       <img
                         src="/assets/aistudio/My_Signature_Final_ccfe4f8f.png"
                         alt="Authorized Signature"
@@ -758,7 +758,7 @@ export function MyOrdersPanel({
                       />
                     </div>
                   </div>
-                  <div className="border-t border-[#94A3B8] pt-1 font-semibold">
+                  <div className="border-t border-[#94A3B8] pt-1 font-semibold text-center">
                     K9 Dairy Delights · Authorized
                   </div>
                 </div>

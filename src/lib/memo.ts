@@ -247,6 +247,9 @@ export async function generateDeliveryMemoBlob(
     );
   }
 
+  const leftCenterX = (84 + 420) / 2;
+  const rightCenterX = (width - 420 + (width - 84)) / 2;
+
   const sigImg = await loadAuthorizedSignatureImage();
   if (sigImg) {
     const maxW = 240;
@@ -254,7 +257,7 @@ export async function generateDeliveryMemoBlob(
     const scale = Math.min(maxW / sigImg.naturalWidth, maxH / sigImg.naturalHeight);
     const drawW = sigImg.naturalWidth * scale;
     const drawH = sigImg.naturalHeight * scale;
-    const drawX = width - 84 - drawW - 12;
+    const drawX = rightCenterX - drawW / 2;
     const drawY = footerY + 54 - drawH;
     ctx.drawImage(sigImg, drawX, drawY, drawW, drawH);
   }
@@ -270,9 +273,9 @@ export async function generateDeliveryMemoBlob(
 
   ctx.fillStyle = '#4E657E';
   ctx.font = '600 18px sans-serif';
-  ctx.fillText('Receiver Signature', 84, footerY + 90);
-  ctx.textAlign = 'right';
-  ctx.fillText('K9 Dairy Delights · Authorized', width - 84, footerY + 90);
+  ctx.textAlign = 'center';
+  ctx.fillText('Receiver Signature', leftCenterX, footerY + 90);
+  ctx.fillText('K9 Dairy Delights · Authorized', rightCenterX, footerY + 90);
   ctx.textAlign = 'left';
 
   ctx.fillStyle = '#64748B';
@@ -669,7 +672,10 @@ export function printDeliveryMemo(record: SalesRecord): void {
     color: '#4e657e',
   });
 
-  const receiverCol = createEl('div', { flex: '1' });
+  const receiverCol = createEl('div', {
+    flex: '1',
+    textAlign: 'center',
+  });
   receiverCol.appendChild(createEl('div', { height: '42px' }));
   receiverCol.appendChild(
     createEl(
@@ -678,6 +684,7 @@ export function printDeliveryMemo(record: SalesRecord): void {
         borderTop: '1px solid #94a3b8',
         paddingTop: '4px',
         fontWeight: '600',
+        textAlign: 'center',
       },
       'Receiver Signature'
     )
@@ -685,12 +692,12 @@ export function printDeliveryMemo(record: SalesRecord): void {
 
   const authCol = createEl('div', {
     flex: '1',
-    textAlign: 'right',
+    textAlign: 'center',
   });
   const sigWrap = createEl('div', {
     height: '46px',
     display: 'flex',
-    justifyContent: 'flex-end',
+    justifyContent: 'center',
     alignItems: 'flex-end',
     paddingBottom: '3px',
   });
@@ -711,6 +718,7 @@ export function printDeliveryMemo(record: SalesRecord): void {
         borderTop: '1px solid #94a3b8',
         paddingTop: '4px',
         fontWeight: '600',
+        textAlign: 'center',
       },
       'K9 Dairy Delights · Authorized'
     )
