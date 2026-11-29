@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k9-dairy-shell-v6';
+const CACHE_NAME = 'k9-dairy-shell-v7';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
@@ -48,7 +48,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/.well-known/')) return;
   if (url.pathname === '/manifest.json') {
     event.respondWith(
-      fetch(request, { cache: 'no-store' }).catch(() => caches.match(request))
+      fetch(request).catch(() => caches.match(request))
     );
     return;
   }

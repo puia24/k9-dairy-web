@@ -572,7 +572,7 @@ async function startServer() {
   const distDir = path.resolve(__dirname, 'dist');
 
   app.use(['/sw.js', '/manifest.json'], (_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     if (_req.path === '/sw.js') {
       res.setHeader('Service-Worker-Allowed', '/');
     }
@@ -602,7 +602,7 @@ async function startServer() {
     });
   } else {
     app.get('/sw.js', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.setHeader('Service-Worker-Allowed', '/');
       res.sendFile(path.join(distDir, 'sw.js'));
     });
