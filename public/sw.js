@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k9-dairy-shell-v7';
+const CACHE_NAME = 'k9-dairy-shell-v8';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
@@ -146,6 +146,7 @@ async function showSystemNotification({ title, body, tag, url, soundEnabled }) {
     renotify: true,
     silent: !useSound,
     requireInteraction: true,
+    timestamp: Date.now(),
     vibrate: useSound ? [300, 150, 300, 150, 300] : undefined,
     data: { url: url || '/' },
   });

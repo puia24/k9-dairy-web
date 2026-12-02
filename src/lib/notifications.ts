@@ -92,7 +92,18 @@ export async function getActivePushSubscription(): Promise<PushSubscription | nu
   }
 }
 
+let serverPushSynced = false;
+
+function arraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export async function hasActivePushSubscription(): Promise<boolean> {
+  if (!serverPushSynced) return false;
   const sub = await getActivePushSubscription();
   return Boolean(sub?.endpoint);
 }
@@ -119,11 +130,20 @@ export async function ensureWebPushSubscription(
     const keyData = (await keyRes.json()) as { publicKey?: string };
     if (!keyData.publicKey) return false;
 
+    const expectedKey = urlBase64ToUint8Array(keyData.publicKey);
     let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey) {
+      const existingKey = new Uint8Array(sub.options.applicationServerKey);
+      if (!arraysEqual(existingKey, expectedKey)) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
+
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey) as unknown as BufferSource,
+        applicationServerKey: expectedKey as unknown as BufferSource,
       });
     }
 
@@ -149,8 +169,10 @@ export async function ensureWebPushSubscription(
       }),
     });
 
+    serverPushSynced = syncRes.ok;
     return syncRes.ok;
   } catch {
+    serverPushSynced = false;
     return false;
   }
 }
@@ -282,13 +304,16 @@ export async function triggerBrowserPushNotification(options: {
   }
 }
 
-export async function sendTestSystemNotification(): Promise<void> {
+export async function sendTestSystemNotification(): Promise<{
+  ok: boolean;
+  via: 'server_push' | 'local' | 'none';
+}> {
   triggerHapticVibration();
 
   try {
-    await ensureWebPushSubscription();
+    const synced = await ensureWebPushSubscription();
     const sub = await getActivePushSubscription();
-    if (sub?.endpoint) {
+    if (synced && sub?.endpoint) {
       const res = await fetch('/api/push/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -299,7 +324,9 @@ export async function sendTestSystemNotification(): Promise<void> {
       });
       if (res.ok) {
         const data = (await res.json()) as { ok?: boolean };
-        if (data.ok) return;
+        if (data.ok) {
+          return { ok: true, via: 'server_push' };
+        }
       }
     }
   } catch {
@@ -312,4 +339,5 @@ export async function sendTestSystemNotification(): Promise<void> {
     tag: `k9-test-alert-${Date.now()}`,
     url: '/',
   });
+  return { ok: isPushSupported() && Notification.permission === 'granted', via: 'local' };
 }

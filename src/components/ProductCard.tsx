@@ -62,17 +62,19 @@ export function ProductCard({
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="text-[#4E657E]">Wholesale {product.unit}</span>
             <span
-              className={`font-semibold tabular-nums ${
+              className={`font-semibold ${
                 outOfStock
                   ? 'text-[#991B1B]'
-                  : product.stock <= 25
+                  : product.stock <= 30
                   ? 'text-[#B45309]'
                   : 'text-[#166534]'
               }`}
             >
               {outOfStock
-                ? 'Out of Stock (0 left)'
-                : `In Stock: ${product.stock} cups`}
+                ? 'Out of stock'
+                : product.stock <= 30
+                ? 'Low Stock'
+                : 'In Stock'}
             </span>
           </div>
 

@@ -15,7 +15,7 @@ import {
   doc,
   getDoc,
   setDoc,
-  deleteDoc,
+  deleteField,
   onSnapshot,
 } from 'firebase/firestore';
 
@@ -159,6 +159,57 @@ async function ensureVapidReady(): Promise<string> {
 
 const subscriptionsMap = new Map<string, StoredPushSub>();
 const recentlyNotified = new Map<string, number>();
+let subscriptionsLoadedPromise: Promise<void> | null = null;
+let lastSubscriptionsFetchAt = 0;
+
+function applySubscriptionsRecord(raw: Record<string, unknown> | undefined) {
+  if (!raw) return;
+  const subsObj = (raw.subscriptions && typeof raw.subscriptions === 'object'
+    ? raw.subscriptions
+    : {}) as Record<string, Partial<StoredPushSub>>;
+
+  const next = new Map<string, StoredPushSub>();
+  for (const [id, data] of Object.entries(subsObj)) {
+    if (data && data.subscription?.endpoint && data.subscription.keys?.p256dh) {
+      next.set(id, {
+        id,
+        subscription: data.subscription,
+        isTeamMember: Boolean(data.isTeamMember),
+        customerPhone: String(data.customerPhone || ''),
+        savedOrderIds: Array.isArray(data.savedOrderIds)
+          ? data.savedOrderIds
+          : [],
+        soundEnabled: data.soundEnabled !== false,
+        updatedAt: String(data.updatedAt || ''),
+      });
+    }
+  }
+  subscriptionsMap.clear();
+  for (const [k, v] of next.entries()) {
+    subscriptionsMap.set(k, v);
+  }
+  lastSubscriptionsFetchAt = Date.now();
+}
+
+async function ensureSubscriptionsLoaded(forceRefresh = false): Promise<void> {
+  const isStale = Date.now() - lastSubscriptionsFetchAt > 30_000;
+  if (!forceRefresh && !isStale && subscriptionsLoadedPromise) {
+    return subscriptionsLoadedPromise;
+  }
+
+  subscriptionsLoadedPromise = (async () => {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'pushSubscriptions'));
+      if (snap.exists()) {
+        applySubscriptionsRecord(snap.data() as Record<string, unknown>);
+      }
+    } catch {
+      // Keep any in-memory subscriptions if Firestore fetch temporarily fails
+    }
+  })();
+
+  return subscriptionsLoadedPromise;
+}
 
 function isDuplicateEvent(eventKey: string): boolean {
   const now = Date.now();
@@ -188,6 +239,7 @@ async function dispatchWebPush(
 
   let sent = 0;
   let failed = 0;
+  const expiredIds: string[] = [];
 
   await Promise.all(
     targets.map(async (target) => {
@@ -210,25 +262,38 @@ async function dispatchWebPush(
         const statusCode = (err as { statusCode?: number }).statusCode;
         if (statusCode === 404 || statusCode === 410) {
           subscriptionsMap.delete(target.id);
-          deleteDoc(doc(db, 'pushSubscriptions', target.id)).catch(() => {});
+          expiredIds.push(target.id);
         }
       }
     })
   );
 
+  if (expiredIds.length > 0) {
+    const updates: Record<string, unknown> = {};
+    for (const id of expiredIds) {
+      updates[id] = deleteField();
+    }
+    setDoc(
+      doc(db, 'settings', 'pushSubscriptions'),
+      { subscriptions: updates },
+      { merge: true }
+    ).catch(() => {});
+  }
+
   return { sent, failed };
 }
 
 async function notifyAdminsNewOrder(order: ServerOrderSnapshot) {
-  if (order.status !== 'pending') return;
+  if (order.status !== 'pending') return { sent: 0, failed: 0 };
   const dedupeKey = `new:${order.orderId}`;
-  if (isDuplicateEvent(dedupeKey)) return;
+  if (isDuplicateEvent(dedupeKey)) return { sent: 0, failed: 0 };
 
+  await ensureSubscriptionsLoaded(true);
   const adminSubs = Array.from(subscriptionsMap.values()).filter(
     (s) => s.isTeamMember
   );
 
-  await dispatchWebPush(adminSubs, {
+  return dispatchWebPush(adminSubs, {
     title: `New Wholesale Order #${order.orderId}`,
     body: `${order.customerName} (${order.deliveryAddress}) · ${order.totalCups} cups · ₹${order.totalAmount}`,
     tag: `k9-new-order-${order.orderId}`,
@@ -240,6 +305,7 @@ async function notifyCustomerOrderUpdate(
   order: ServerOrderSnapshot,
   prev?: ServerOrderSnapshot
 ) {
+  await ensureSubscriptionsLoaded(true);
   const orderNormPhone = normalizeIdentifier(order.phone);
   const customerSubs = Array.from(subscriptionsMap.values()).filter((s) => {
     if (Array.isArray(s.savedOrderIds) && s.savedOrderIds.includes(order.orderId)) {
@@ -249,7 +315,7 @@ async function notifyCustomerOrderUpdate(
     return subPhone.length >= 10 && subPhone === orderNormPhone;
   });
 
-  if (customerSubs.length === 0) return;
+  if (customerSubs.length === 0) return { sent: 0, failed: 0 };
 
   let title: string | null = null;
   let body: string | null = null;
@@ -285,10 +351,10 @@ async function notifyCustomerOrderUpdate(
     dedupeKey = `cancelled:${order.orderId}`;
   }
 
-  if (!title || !body || !dedupeKey) return;
-  if (isDuplicateEvent(dedupeKey)) return;
+  if (!title || !body || !dedupeKey) return { sent: 0, failed: 0 };
+  if (isDuplicateEvent(dedupeKey)) return { sent: 0, failed: 0 };
 
-  await dispatchWebPush(customerSubs, {
+  return dispatchWebPush(customerSubs, {
     title,
     body,
     tag: `k9-order-update-${order.orderId}`,
@@ -297,29 +363,12 @@ async function notifyCustomerOrderUpdate(
 }
 
 function startFirestorePushListeners() {
+  ensureSubscriptionsLoaded().catch(() => {});
   onSnapshot(
-    collection(db, 'pushSubscriptions'),
+    doc(db, 'settings', 'pushSubscriptions'),
     (snap) => {
-      const next = new Map<string, StoredPushSub>();
-      for (const d of snap.docs) {
-        const data = d.data() as Partial<StoredPushSub>;
-        if (data.subscription?.endpoint && data.subscription.keys?.p256dh) {
-          next.set(d.id, {
-            id: d.id,
-            subscription: data.subscription,
-            isTeamMember: Boolean(data.isTeamMember),
-            customerPhone: String(data.customerPhone || ''),
-            savedOrderIds: Array.isArray(data.savedOrderIds)
-              ? data.savedOrderIds
-              : [],
-            soundEnabled: data.soundEnabled !== false,
-            updatedAt: String(data.updatedAt || ''),
-          });
-        }
-      }
-      subscriptionsMap.clear();
-      for (const [k, v] of next.entries()) {
-        subscriptionsMap.set(k, v);
+      if (snap.exists()) {
+        applySubscriptionsRecord(snap.data() as Record<string, unknown>);
       }
     },
     () => {}
@@ -429,7 +478,15 @@ async function startServer() {
       };
 
       subscriptionsMap.set(id, record);
-      await setDoc(doc(db, 'pushSubscriptions', id), record, { merge: true });
+      await setDoc(
+        doc(db, 'settings', 'pushSubscriptions'),
+        {
+          _probe: deleteField(),
+          subscriptions: { [id]: record },
+          updatedAt: record.updatedAt,
+        },
+        { merge: true }
+      );
       res.json({ ok: true, id });
     } catch (err) {
       res.status(500).json({
@@ -441,6 +498,7 @@ async function startServer() {
 
   app.post('/api/push/test', async (req, res) => {
     try {
+      await ensureSubscriptionsLoaded(true);
       const body = req.body as { endpoint?: string; soundEnabled?: boolean };
       const allSubs = Array.from(subscriptionsMap.values());
       const targets = body?.endpoint
@@ -483,15 +541,17 @@ async function startServer() {
           body.order,
           String(body.order.orderId || '')
         );
-        await notifyAdminsNewOrder(order);
-        res.json({ ok: true });
+        const result = await notifyAdminsNewOrder(order);
+        res.json({ ok: true, ...result });
         return;
       }
 
       if (body?.type === 'order_update' && body.orderId) {
         if (body.order) {
           const order = normalizeOrder(body.order, body.orderId);
-          await notifyCustomerOrderUpdate(order);
+          const result = await notifyCustomerOrderUpdate(order);
+          res.json({ ok: true, ...result });
+          return;
         } else {
           const snap = await getDoc(doc(db, 'orders', body.orderId));
           if (snap.exists()) {
@@ -499,7 +559,9 @@ async function startServer() {
               snap.data() as Record<string, unknown>,
               snap.id
             );
-            await notifyCustomerOrderUpdate(order);
+            const result = await notifyCustomerOrderUpdate(order);
+            res.json({ ok: true, ...result });
+            return;
           } else {
             const archiveSnap = await getDoc(doc(db, 'settings', 'salesArchive'));
             if (archiveSnap.exists()) {
@@ -514,16 +576,18 @@ async function startServer() {
                   { ...rec, status: 'delivered' },
                   body.orderId
                 );
-                await notifyCustomerOrderUpdate(order);
+                const result = await notifyCustomerOrderUpdate(order);
+                res.json({ ok: true, ...result });
+                return;
               }
             }
           }
         }
-        res.json({ ok: true });
+        res.json({ ok: true, sent: 0, failed: 0 });
         return;
       }
 
-      res.json({ ok: true });
+      res.json({ ok: true, sent: 0, failed: 0 });
     } catch {
       res.json({ ok: false });
     }
@@ -549,6 +613,7 @@ async function startServer() {
         return;
       }
 
+      await ensureSubscriptionsLoaded(true);
       const targets = Array.from(subscriptionsMap.values());
       const result = await dispatchWebPush(targets, {
         title,

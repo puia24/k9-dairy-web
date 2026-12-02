@@ -80,6 +80,7 @@ import {
 import {
   InAppNotification,
   PushPermissionState,
+  sendTestSystemNotification,
 } from '../lib/notifications';
 import {
   DELIVERY_TIME_SLOTS,
@@ -1040,15 +1041,28 @@ export function AdminPanel({
                   </span>
                 </div>
 
-                {pushPermission === 'default' && (
-                  <button
-                    type="button"
-                    onClick={onEnablePush}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    Enable Push Alerts
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {pushPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={onEnablePush}
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Enable Push Alerts
+                    </button>
+                  )}
+                  {pushPermission === 'granted' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sendTestSystemNotification().catch(() => {});
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#166534] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Test Alert
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

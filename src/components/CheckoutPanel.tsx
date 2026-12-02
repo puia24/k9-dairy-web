@@ -179,9 +179,15 @@ export function CheckoutPanel({
   const submitOrderForUser = async (user: WholesaleUser) => {
     for (const item of summary.items) {
       const available = config.products[item.productId]?.stock ?? 0;
+      if (available <= 0) {
+        setFormError(
+          `${item.name} is currently out of stock. Please update your cart.`
+        );
+        return;
+      }
       if (item.quantity > available) {
         setFormError(
-          `Only ${available} cups of ${item.name} remaining in stock. Please adjust quantity.`
+          `Requested quantity for ${item.name} exceeds available stock. Please adjust quantity.`
         );
         return;
       }
