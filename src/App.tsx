@@ -58,6 +58,7 @@ import {
   computeOrderSummary,
   formatINR,
   formatShortDateTime,
+  getCombinedDhoiQty,
 } from './lib/pricing';
 import { ProductCard } from './components/ProductCard';
 import { CheckoutPanel } from './components/CheckoutPanel';
@@ -451,6 +452,12 @@ export default function App() {
             title = `Order Delivered · #${order.orderId}`;
             body = `Your order (${order.totalCups} cups) has been marked delivered.`;
           } else if (
+            order.itemsAdjustedAt &&
+            order.itemsAdjustedAt !== prev.itemsAdjustedAt
+          ) {
+            title = `Order Updated · #${order.orderId}`;
+            body = `Quantities adjusted based on stock: ${order.totalCups} cups · ${formatINR(order.totalAmount)}.`;
+          } else if (
             order.status === 'cancelled' &&
             prev.status !== 'cancelled' &&
             !(order.cancelledBy || '').includes('(Shopkeeper)')
@@ -665,6 +672,7 @@ export default function App() {
   };
 
   const summary = computeOrderSummary(quantities, config);
+  const combinedDhoiQty = getCombinedDhoiQty(quantities);
 
   const openStoreTab = (tab: StorefrontTab, scrollTargetId?: string) => {
     setStoreTab(tab);
@@ -1099,7 +1107,7 @@ export default function App() {
                 </h1>
 
                 <p className="mt-4 text-base text-[#4E657E] leading-relaxed max-w-xl">
-                  Order chilled wholesale cups directly from K9 Dairy Delights. Automatic bulk savings apply as soon as you add 20 or more cups of Sweet Dhoi or Plain Dhoi.
+                  Order chilled wholesale cups directly from K9 Dairy Delights. Automatic bulk savings apply as soon as Sweet Dhoi and Plain Dhoi total 20 or more cups (individual or combined).
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-4">
@@ -1156,7 +1164,7 @@ export default function App() {
                   {formatINR(sweet.price)}/{sweet.unit}
                 </p>
                 <p className="mt-0.5 text-xs font-semibold text-[#1D4B7A] tabular-nums">
-                  {formatINR(sweet.bulkPrice)}/{sweet.unit} for {sweet.bulkMinQty}+ cups
+                  {formatINR(sweet.bulkPrice)}/{sweet.unit} for {sweet.bulkMinQty}+ Dhoi cups (combined)
                 </p>
               </div>
 
@@ -1166,7 +1174,7 @@ export default function App() {
                   {formatINR(plain.price)}/{plain.unit}
                 </p>
                 <p className="mt-0.5 text-xs font-semibold text-[#1D4B7A] tabular-nums">
-                  {formatINR(plain.bulkPrice)}/{plain.unit} for {plain.bulkMinQty}+ cups
+                  {formatINR(plain.bulkPrice)}/{plain.unit} for {plain.bulkMinQty}+ Dhoi cups (combined)
                 </p>
               </div>
 
@@ -1207,6 +1215,7 @@ export default function App() {
                       key={id}
                       product={product}
                       quantity={quantities[id] || 0}
+                      combinedDhoiQty={combinedDhoiQty}
                       isStoreOpen={config.isStoreOpen}
                       onChangeQuantity={(qty) => handleUpdateQuantity(id, qty)}
                     />

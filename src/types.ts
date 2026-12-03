@@ -90,6 +90,7 @@ export interface OrderItem {
   productId: ProductId;
   name: string;
   quantity: number;
+  originalQuantity?: number;
   unitPrice: number;
   regularUnitPrice: number;
   lineTotal: number;
@@ -121,6 +122,8 @@ export interface DairyOrder {
   respondedAt?: string;
   cancelledBy?: string;
   cancelledAt?: string;
+  itemsAdjustedAt?: string;
+  itemsAdjustedBy?: string;
   cashCollected: boolean;
   cashCollectedBy?: string;
   cashCollectedRole?: AdminRole;

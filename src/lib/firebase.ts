@@ -20,6 +20,7 @@ import {
   DEFAULT_STORE_CONFIG,
   DairyOrder,
   PRODUCT_ORDER,
+  ProductId,
   SalesRecord,
   StoreAnnouncement,
   StoreConfig,
@@ -317,17 +318,32 @@ async function adjustStockByOrderItems(
 ) {
   if (!items || items.length === 0) return;
 
+  const deltas: Partial<Record<ProductId, number>> = {};
+  for (const item of items) {
+    const qty = Math.max(0, Math.floor(item.quantity || 0));
+    if (qty <= 0) continue;
+    deltas[item.productId] =
+      (deltas[item.productId] || 0) + (direction === 'deduct' ? -qty : qty);
+  }
+  await adjustStockDeltas(deltas);
+}
+
+async function adjustStockDeltas(deltas: Partial<Record<ProductId, number>>) {
+  const entries = Object.entries(deltas).filter(
+    ([, val]) => typeof val === 'number' && val !== 0
+  ) as [ProductId, number][];
+  if (entries.length === 0) return;
+
   const snap = await getDoc(doc(db, 'settings', 'storeConfig'));
   const baseConfig = snap.exists()
     ? mergeStoreConfig(snap.data() as Partial<StoreConfig>)
     : DEFAULT_STORE_CONFIG;
 
   const nextProducts = { ...baseConfig.products };
-  for (const item of items) {
-    const current = nextProducts[item.productId];
+  for (const [productId, delta] of entries) {
+    const current = nextProducts[productId];
     if (!current) continue;
-    const delta = direction === 'deduct' ? -item.quantity : item.quantity;
-    nextProducts[item.productId] = {
+    nextProducts[productId] = {
       ...current,
       stock: Math.max(0, current.stock + delta),
     };
@@ -785,6 +801,10 @@ function normalizeFirestoreOrder(
             'sweet_dhoi',
           name: String(it.name || 'Dairy Item'),
           quantity: qty,
+          ...(typeof it.originalQuantity === 'number' &&
+          Number.isFinite(it.originalQuantity)
+            ? { originalQuantity: it.originalQuantity }
+            : {}),
           unitPrice,
           regularUnitPrice:
             Number(it.regularUnitPrice ?? unitPrice) || unitPrice,
@@ -1311,6 +1331,130 @@ export async function respondToOrderInFirestore(
     return {
       cloudSaved: false,
       error: formatFirebaseError(err, 'Unable to save delivery schedule.'),
+    };
+  }
+}
+
+export async function updateOrderItemsInFirestore(
+  orderId: string,
+  nextItems: DairyOrder['items'],
+  adjustedBy: string,
+  docId?: string
+): Promise<{ cloudSaved: boolean; error?: string }> {
+  const now = new Date().toISOString();
+  try {
+    const cleanedItems = nextItems
+      .filter((item) => Math.floor(item.quantity || 0) > 0)
+      .map((item) => {
+        const qty = Math.max(0, Math.floor(item.quantity || 0));
+        const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+        const regularUnitPrice = Math.max(
+          unitPrice,
+          Number(item.regularUnitPrice ?? unitPrice) || unitPrice
+        );
+        return {
+          productId: item.productId,
+          name: item.name,
+          quantity: qty,
+          ...(item.originalQuantity !== undefined
+            ? { originalQuantity: item.originalQuantity }
+            : {}),
+          unitPrice,
+          regularUnitPrice,
+          lineTotal: qty * unitPrice,
+          bulkApplied: Boolean(item.bulkApplied),
+        };
+      });
+
+    if (cleanedItems.length === 0) {
+      return {
+        cloudSaved: false,
+        error: 'Keep at least 1 cup in the order, or use Cancel Order instead.',
+      };
+    }
+
+    const totalCups = cleanedItems.reduce((sum, i) => sum + i.quantity, 0);
+    const subtotalRegular = cleanedItems.reduce(
+      (sum, i) => sum + i.quantity * i.regularUnitPrice,
+      0
+    );
+    const totalAmount = cleanedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+    const bulkSavings = Math.max(0, subtotalRegular - totalAmount);
+
+    const { ref: orderRef, existingOrder } = await resolveOrderDocRef(
+      orderId,
+      docId
+    );
+
+    // Annotate originalQuantity on items whose quantity changed from customer's initial order
+    const existingQtyByProduct: Partial<Record<ProductId, number>> = {};
+    const existingOrigByProduct: Partial<Record<ProductId, number>> = {};
+    if (existingOrder) {
+      for (const prevItem of existingOrder.items) {
+        existingQtyByProduct[prevItem.productId] =
+          (existingQtyByProduct[prevItem.productId] || 0) + prevItem.quantity;
+        existingOrigByProduct[prevItem.productId] =
+          prevItem.originalQuantity ?? prevItem.quantity;
+      }
+    }
+
+    const finalItems = cleanedItems.map((item) => {
+      const priorOrig = existingOrigByProduct[item.productId];
+      if (priorOrig !== undefined && priorOrig !== item.quantity) {
+        return { ...item, originalQuantity: priorOrig };
+      }
+      const { originalQuantity: _ignored, ...rest } = item;
+      return rest;
+    });
+
+    await withTimeout(
+      updateDoc(orderRef, {
+        items: finalItems,
+        totalCups,
+        subtotalRegular,
+        bulkSavings,
+        totalAmount,
+        itemsAdjustedBy: adjustedBy,
+        itemsAdjustedAt: now,
+      })
+    );
+
+    if (existingOrder) {
+      const deltas: Partial<Record<ProductId, number>> = {};
+      for (const id of PRODUCT_ORDER) {
+        const oldQty = existingQtyByProduct[id] || 0;
+        const newQty =
+          finalItems.find((i) => i.productId === id)?.quantity || 0;
+        const diff = oldQty - newQty;
+        if (diff !== 0) {
+          deltas[id] = diff;
+        }
+      }
+      adjustStockDeltas(deltas).catch(() => {});
+    }
+
+    triggerServerPushNotify({
+      type: 'order_update',
+      orderId,
+      order: existingOrder
+        ? {
+            ...existingOrder,
+            items: finalItems,
+            totalCups,
+            subtotalRegular,
+            bulkSavings,
+            totalAmount,
+            itemsAdjustedBy: adjustedBy,
+            itemsAdjustedAt: now,
+          }
+        : undefined,
+    });
+
+    return { cloudSaved: true };
+  } catch (err) {
+    return {
+      cloudSaved: false,
+      error: formatFirebaseError(err, 'Unable to update order quantities.'),
     };
   }
 }

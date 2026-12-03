@@ -392,12 +392,27 @@ export function MyOrdersPanel({
                           <span className="min-w-0 break-words">
                             {item.name} × {item.quantity} (
                             {formatINR(item.unitPrice)}/cup)
+                            {item.originalQuantity !== undefined &&
+                            item.originalQuantity !== item.quantity ? (
+                              <span className="ml-1.5 text-[11px] text-[#B45309] font-medium">
+                                (ordered {item.originalQuantity})
+                              </span>
+                            ) : null}
                           </span>
                           <span className="font-medium shrink-0">
                             {formatINR(item.lineTotal)}
                           </span>
                         </div>
                       ))}
+                      {order.itemsAdjustedAt && (
+                        <p className="pt-1 text-[11px] font-medium text-[#B45309]">
+                          Order quantity adjusted based on available stock
+                          {order.itemsAdjustedBy
+                            ? ` (${order.itemsAdjustedBy})`
+                            : ''}
+                          .
+                        </p>
+                      )}
                     </div>
 
                     <div className="pt-3 border-t border-[#EAF0F6] flex flex-wrap items-center justify-between gap-2">

@@ -11,16 +11,33 @@ export function formatINR(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
 
+export function isDhoiProduct(productId: ProductId): boolean {
+  return productId === 'sweet_dhoi' || productId === 'plain_dhoi';
+}
+
+export function getCombinedDhoiQty(
+  quantities: Partial<Record<ProductId, number>>
+): number {
+  return (
+    Math.max(0, Math.floor(quantities.sweet_dhoi || 0)) +
+    Math.max(0, Math.floor(quantities.plain_dhoi || 0))
+  );
+}
+
 export function getEffectiveUnitPrice(
   product: ProductConfig,
-  quantity: number
+  quantity: number,
+  combinedDhoiQty?: number
 ): {
   unitPrice: number;
   bulkApplied: boolean;
   hasBulkTier: boolean;
 } {
   const hasBulkTier = product.bulkPrice < product.price && product.bulkMinQty > 0;
-  const bulkApplied = hasBulkTier && quantity >= product.bulkMinQty;
+  const qualifyingQty = isDhoiProduct(product.id)
+    ? Math.max(quantity, combinedDhoiQty ?? quantity)
+    : quantity;
+  const bulkApplied = hasBulkTier && qualifyingQty >= product.bulkMinQty;
   return {
     unitPrice: bulkApplied ? product.bulkPrice : product.price,
     bulkApplied,
@@ -42,13 +59,18 @@ export function computeOrderSummary(
   let totalCups = 0;
   let subtotalRegular = 0;
   let totalAmount = 0;
+  const combinedDhoiQty = getCombinedDhoiQty(quantities);
 
   for (const id of PRODUCT_ORDER) {
     const qty = Math.max(0, Math.floor(quantities[id] || 0));
     if (qty <= 0) continue;
 
     const product = config.products[id];
-    const { unitPrice, bulkApplied } = getEffectiveUnitPrice(product, qty);
+    const { unitPrice, bulkApplied } = getEffectiveUnitPrice(
+      product,
+      qty,
+      combinedDhoiQty
+    );
     const lineRegular = qty * product.price;
     const lineTotal = qty * unitPrice;
 

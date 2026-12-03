@@ -65,6 +65,7 @@ interface ServerOrderSnapshot {
   scheduledDeliveryDate: string;
   scheduledDeliveryTime: string;
   cancelledBy: string;
+  itemsAdjustedAt: string;
   totalCups: number;
   totalAmount: number;
 }
@@ -98,6 +99,7 @@ function normalizeOrder(
     scheduledDeliveryDate: String(raw.scheduledDeliveryDate || ''),
     scheduledDeliveryTime: String(raw.scheduledDeliveryTime || ''),
     cancelledBy: String(raw.cancelledBy || ''),
+    itemsAdjustedAt: String(raw.itemsAdjustedAt || ''),
     totalCups: Number(raw.totalCups || 0) || 0,
     totalAmount: Number(raw.totalAmount || 0) || 0,
   };
@@ -339,6 +341,13 @@ async function notifyCustomerOrderUpdate(
     title = `Order Delivered · #${order.orderId}`;
     body = `Your order (${order.totalCups} cups) has been marked delivered.`;
     dedupeKey = `delivered:${order.orderId}`;
+  } else if (
+    order.itemsAdjustedAt &&
+    (!prev || order.itemsAdjustedAt !== prev.itemsAdjustedAt)
+  ) {
+    title = `Order Updated · #${order.orderId}`;
+    body = `Quantities adjusted based on stock: ${order.totalCups} cups · ₹${order.totalAmount}.`;
+    dedupeKey = `items-adj:${order.orderId}:${order.itemsAdjustedAt}`;
   } else if (
     order.status === 'cancelled' &&
     (!prev || prev.status !== 'cancelled') &&

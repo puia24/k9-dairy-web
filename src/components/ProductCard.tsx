@@ -1,11 +1,16 @@
 import { useState } from 'react';
 import { Minus, Plus, Milk } from 'lucide-react';
 import { ProductConfig } from '../types';
-import { formatINR, getEffectiveUnitPrice } from '../lib/pricing';
+import {
+  formatINR,
+  getEffectiveUnitPrice,
+  isDhoiProduct,
+} from '../lib/pricing';
 
 interface ProductCardProps {
   product: ProductConfig;
   quantity: number;
+  combinedDhoiQty?: number;
   isStoreOpen: boolean;
   onChangeQuantity: (nextQty: number) => void;
 }
@@ -13,22 +18,28 @@ interface ProductCardProps {
 export function ProductCard({
   product,
   quantity,
+  combinedDhoiQty,
   isStoreOpen,
   onChangeQuantity,
 }: ProductCardProps) {
   const [imgError, setImgError] = useState(false);
+  const isDhoi = isDhoiProduct(product.id);
   const { unitPrice, bulkApplied, hasBulkTier } = getEffectiveUnitPrice(
     product,
-    quantity
+    quantity,
+    combinedDhoiQty
   );
 
   const outOfStock = product.stock <= 0;
   const maxOrderable = Math.max(0, product.stock);
   const disabled = !isStoreOpen || outOfStock;
 
+  const effectiveQtyForTier = isDhoi
+    ? Math.max(quantity, combinedDhoiQty ?? quantity)
+    : quantity;
   const cupsNeededForBulk =
-    hasBulkTier && quantity < product.bulkMinQty
-      ? product.bulkMinQty - quantity
+    hasBulkTier && effectiveQtyForTier < product.bulkMinQty
+      ? product.bulkMinQty - effectiveQtyForTier
       : 0;
 
   const setClamped = (val: number) => {
@@ -110,19 +121,21 @@ export function ProductCard({
             <p className="mt-1.5 text-xs tabular-nums font-medium">
               {bulkApplied ? (
                 <span className="text-[#166534]">
-                  Bulk rate active: {formatINR(product.bulkPrice)}/{product.unit}{' '}
-                  ({product.bulkMinQty}+ cups)
+                  {quantity > 0
+                    ? `Bulk rate active: ${formatINR(product.bulkPrice)}/${product.unit} (${product.bulkMinQty}+ ${isDhoi ? 'Dhoi ' : ''}cups)`
+                    : `Bulk rate unlocked: ${formatINR(product.bulkPrice)}/${product.unit} (${product.bulkMinQty}+ combined Dhoi)`}
                 </span>
-              ) : quantity > 0 ? (
+              ) : effectiveQtyForTier > 0 ? (
                 <span className="text-[#1D4B7A]">
                   Add {cupsNeededForBulk} more{' '}
+                  {isDhoi ? 'Dhoi ' : ''}
                   {cupsNeededForBulk === 1 ? 'cup' : 'cups'} for{' '}
                   {formatINR(product.bulkPrice)}/{product.unit}
                 </span>
               ) : (
                 <span className="text-[#4E657E]">
                   Drops to {formatINR(product.bulkPrice)}/{product.unit} for{' '}
-                  {product.bulkMinQty}+ cups
+                  {product.bulkMinQty}+ {isDhoi ? 'combined Dhoi ' : ''}cups
                 </span>
               )}
             </p>

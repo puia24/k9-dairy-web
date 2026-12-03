@@ -33,6 +33,9 @@ import {
   Megaphone,
   AlertTriangle,
   EyeOff,
+  Minus,
+  Plus,
+  Pencil,
 } from 'lucide-react';
 import {
   AdminRole,
@@ -72,6 +75,7 @@ import {
   subscribeTeamMembers,
   subscribeWholesaleUsers,
   triggerAnnouncementPushNotify,
+  updateOrderItemsInFirestore,
   updateOrderStatusInFirestore,
   updateProductStockInFirestore,
   upsertTeamMember,
@@ -88,7 +92,9 @@ import {
   buildUpiPaymentUri,
   formatINR,
   formatShortDateTime,
+  getCombinedDhoiQty,
   getDeliveryDateOptions,
+  getEffectiveUnitPrice,
 } from '../lib/pricing';
 import { BrandLogo } from './BrandLogo';
 
@@ -227,6 +233,15 @@ export function AdminPanel({
     null
   );
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
+    null
+  );
+  const [editingItemsOrderId, setEditingItemsOrderId] = useState<string | null>(
+    null
+  );
+  const [orderItemDrafts, setOrderItemDrafts] = useState<
+    Partial<Record<ProductId, number>>
+  >({});
+  const [orderItemEditError, setOrderItemEditError] = useState<string | null>(
     null
   );
 
@@ -460,6 +475,90 @@ export function AdminPanel({
     } finally {
       setBusyOrderId(null);
       setConfirmDeleteOrderId(null);
+    }
+  };
+
+  const handleStartEditOrderItems = (order: DairyOrder) => {
+    const drafts: Partial<Record<ProductId, number>> = {};
+    for (const item of order.items) {
+      drafts[item.productId] = item.quantity;
+    }
+    setOrderItemDrafts(drafts);
+    setOrderItemEditError(null);
+    setEditingItemsOrderId(order.orderId);
+  };
+
+  const handleCancelEditOrderItems = () => {
+    setEditingItemsOrderId(null);
+    setOrderItemDrafts({});
+    setOrderItemEditError(null);
+  };
+
+  const handleSaveOrderItems = async (order: DairyOrder) => {
+    const nextItems: DairyOrder['items'] = [];
+    const combinedDhoiDraftQty = getCombinedDhoiQty(orderItemDrafts);
+    for (const id of PRODUCT_ORDER) {
+      const qtyVal = orderItemDrafts[id];
+      if (qtyVal === undefined) continue;
+      const cleanQty = Math.max(0, Math.floor(Number(qtyVal) || 0));
+      if (cleanQty <= 0) continue;
+
+      const existingItem = order.items.find((i) => i.productId === id);
+      const catalogProduct = config.products[id];
+      const baseRegular =
+        existingItem?.regularUnitPrice || catalogProduct.price;
+      const pricingProduct = {
+        ...catalogProduct,
+        price: baseRegular,
+      };
+      const { unitPrice, bulkApplied } = getEffectiveUnitPrice(
+        pricingProduct,
+        cleanQty,
+        combinedDhoiDraftQty
+      );
+
+      nextItems.push({
+        productId: id,
+        name: existingItem?.name || catalogProduct.name,
+        quantity: cleanQty,
+        ...(existingItem
+          ? {
+              originalQuantity:
+                existingItem.originalQuantity ?? existingItem.quantity,
+            }
+          : {}),
+        unitPrice,
+        regularUnitPrice: baseRegular,
+        lineTotal: cleanQty * unitPrice,
+        bulkApplied,
+      });
+    }
+
+    if (nextItems.length === 0) {
+      setOrderItemEditError(
+        'Keep at least 1 cup in the order, or use Cancel Order below.'
+      );
+      return;
+    }
+
+    setBusyOrderId(order.orderId);
+    setOrderActionError(null);
+    setOrderItemEditError(null);
+    try {
+      const res = await updateOrderItemsInFirestore(
+        order.orderId,
+        nextItems,
+        `${currentMember.name} (${isOwner ? 'Admin' : 'Staff'})`,
+        order.docId
+      );
+      if (!res.cloudSaved && res.error) {
+        setOrderItemEditError(res.error);
+        return;
+      }
+      setEditingItemsOrderId(null);
+      setOrderItemDrafts({});
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
@@ -1240,63 +1339,328 @@ export function AdminPanel({
                         )}
                       </div>
 
-                      {/* Structured & Easy-to-Read Order Item List */}
-                      <div className="rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] overflow-hidden tabular-nums">
-                        <div className="px-3.5 py-2 bg-[#EAF0F6] border-b border-[#D5E0EC] grid grid-cols-12 items-center text-[11px] font-bold uppercase tracking-wide text-[#4E657E]">
-                          <span className="col-span-6 sm:col-span-7">Item</span>
-                          <span className="col-span-3 sm:col-span-2 text-center">
-                            Qty
-                          </span>
-                          <span className="col-span-3 text-right">Amount</span>
-                        </div>
+                      {/* Structured & Editable Order Item List */}
+                      {(() => {
+                        const isEditingItems =
+                          editingItemsOrderId === order.orderId;
+                        const canEditItems =
+                          !isCancelled && order.status !== 'delivered';
 
-                        <div className="divide-y divide-[#EAF0F6] bg-white">
-                          {order.items.map((item) => (
-                            <div
-                              key={item.productId}
-                              className="px-3.5 py-2.5 grid grid-cols-12 items-center gap-2"
-                            >
-                              <div className="col-span-6 sm:col-span-7 min-w-0">
-                                <p className="text-sm font-bold text-[#132B45] truncate">
-                                  {item.name}
-                                </p>
-                                <p className="text-[11px] text-[#4E657E]">
-                                  {formatINR(item.unitPrice)}/cup
-                                  {item.bulkApplied ? ' · 20+ Bulk' : ''}
-                                </p>
-                              </div>
+                        const combinedDhoiDraftQty = isEditingItems
+                          ? getCombinedDhoiQty(orderItemDrafts)
+                          : 0;
+                        const draftRows = isEditingItems
+                          ? PRODUCT_ORDER.filter(
+                              (pid) => orderItemDrafts[pid] !== undefined
+                            ).map((pid) => {
+                              const existingItem = order.items.find(
+                                (i) => i.productId === pid
+                              );
+                              const catalogProduct = config.products[pid];
+                              const baseRegular =
+                                existingItem?.regularUnitPrice ||
+                                catalogProduct.price;
+                              const qty = Math.max(
+                                0,
+                                Math.floor(Number(orderItemDrafts[pid]) || 0)
+                              );
+                              const { unitPrice, bulkApplied } =
+                                getEffectiveUnitPrice(
+                                  { ...catalogProduct, price: baseRegular },
+                                  qty,
+                                  combinedDhoiDraftQty
+                                );
+                              return {
+                                productId: pid,
+                                name: existingItem?.name || catalogProduct.name,
+                                quantity: qty,
+                                originalQuantity:
+                                  existingItem?.originalQuantity ??
+                                  existingItem?.quantity,
+                                unitPrice,
+                                regularUnitPrice: baseRegular,
+                                lineTotal: qty * unitPrice,
+                                bulkApplied,
+                                storeStock: catalogProduct.stock,
+                              };
+                            })
+                          : [];
 
-                              <div className="col-span-3 sm:col-span-2 flex justify-center">
-                                <span className="px-2.5 py-1 rounded-lg bg-[#FAF5E9] border border-[#E5DAC1] font-mono text-sm font-extrabold text-[#1D4B7A] whitespace-nowrap">
-                                  {item.quantity} cups
-                                </span>
-                              </div>
+                        const unaddedProductIds = isEditingItems
+                          ? PRODUCT_ORDER.filter(
+                              (pid) => orderItemDrafts[pid] === undefined
+                            )
+                          : [];
 
-                              <div className="col-span-3 text-right">
-                                <span className="text-sm font-bold text-[#132B45] whitespace-nowrap">
-                                  {formatINR(item.lineTotal)}
-                                </span>
+                        const previewTotalCups = isEditingItems
+                          ? draftRows.reduce((sum, r) => sum + r.quantity, 0)
+                          : order.totalCups;
+                        const previewRegularTotal = isEditingItems
+                          ? draftRows.reduce(
+                              (sum, r) => sum + r.quantity * r.regularUnitPrice,
+                              0
+                            )
+                          : order.subtotalRegular;
+                        const previewTotalAmount = isEditingItems
+                          ? draftRows.reduce((sum, r) => sum + r.lineTotal, 0)
+                          : order.totalAmount;
+                        const previewBulkSavings = isEditingItems
+                          ? Math.max(
+                              0,
+                              previewRegularTotal - previewTotalAmount
+                            )
+                          : order.bulkSavings;
+
+                        return (
+                          <div className="rounded-xl border border-[#D5E0EC] bg-[#F6F9FC] overflow-hidden tabular-nums">
+                            <div className="px-3.5 py-2 bg-[#EAF0F6] border-b border-[#D5E0EC] grid grid-cols-12 items-center gap-2 text-[11px] font-bold uppercase tracking-wide text-[#4E657E]">
+                              <span className="col-span-5 sm:col-span-6">
+                                Item
+                              </span>
+                              <span className="col-span-4 sm:col-span-3 text-center">
+                                Qty
+                              </span>
+                              <div className="col-span-3 flex items-center justify-end gap-2">
+                                <span>Amount</span>
+                                {canEditItems && !isEditingItems && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleStartEditOrderItems(order)
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-[#D5E0EC] bg-white hover:bg-[#FAF5E9] text-[10px] font-bold normal-case tracking-normal text-[#1D4B7A] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    title="Adjust ordered item quantities if stock is short"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Edit Qty
+                                  </button>
+                                )}
                               </div>
                             </div>
-                          ))}
-                        </div>
 
-                        <div className="px-3.5 py-2 bg-[#F6F9FC] border-t border-[#D5E0EC] flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-[#132B45]">
-                            Total Qty: {order.totalCups} cups
-                          </span>
-                          <div className="flex items-center gap-3">
-                            {order.bulkSavings > 0 && (
-                              <span className="font-semibold text-[#166534]">
-                                Bulk Saved {formatINR(order.bulkSavings)}
-                              </span>
+                            {isEditingItems ? (
+                              <div className="divide-y divide-[#EAF0F6] bg-white">
+                                {draftRows.map((row) => (
+                                  <div
+                                    key={row.productId}
+                                    className="px-3.5 py-2.5 grid grid-cols-12 items-center gap-2"
+                                  >
+                                    <div className="col-span-12 sm:col-span-5 min-w-0">
+                                      <p className="text-sm font-bold text-[#132B45] truncate">
+                                        {row.name}
+                                      </p>
+                                      <p className="text-[11px] text-[#4E657E] flex flex-wrap items-center gap-x-2">
+                                        <span>
+                                          {formatINR(row.unitPrice)}/cup
+                                          {row.bulkApplied ? ' · 20+ Bulk' : ''}
+                                        </span>
+                                        <span className="text-[#1D4B7A] font-semibold">
+                                          · Store stock: {row.storeStock}
+                                        </span>
+                                        {row.originalQuantity !== undefined &&
+                                          row.originalQuantity !==
+                                            row.quantity && (
+                                            <span className="text-[#B45309] font-semibold">
+                                              · Ordered: {row.originalQuantity}
+                                            </span>
+                                          )}
+                                      </p>
+                                    </div>
+
+                                    <div className="col-span-8 sm:col-span-4 flex items-center justify-start sm:justify-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Decrease ${row.name} quantity`}
+                                        onClick={() =>
+                                          setOrderItemDrafts((prev) => ({
+                                            ...prev,
+                                            [row.productId]: Math.max(
+                                              0,
+                                              row.quantity - 1
+                                            ),
+                                          }))
+                                        }
+                                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] cursor-pointer"
+                                      >
+                                        <Minus className="w-3.5 h-3.5" />
+                                      </button>
+
+                                      <input
+                                        type="number"
+                                        inputMode="numeric"
+                                        min={0}
+                                        aria-label={`${row.name} adjusted quantity`}
+                                        value={row.quantity}
+                                        onChange={(e) => {
+                                          const parsed = parseInt(
+                                            e.target.value,
+                                            10
+                                          );
+                                          setOrderItemDrafts((prev) => ({
+                                            ...prev,
+                                            [row.productId]: Number.isNaN(
+                                              parsed
+                                            )
+                                              ? 0
+                                              : Math.max(0, parsed),
+                                          }));
+                                        }}
+                                        className="w-16 min-h-[34px] text-center font-mono text-sm font-bold rounded-lg border border-[#D5E0EC] bg-white text-[#132B45] focus:outline-none focus:ring-2 focus:ring-[#1D4B7A]/35"
+                                      />
+
+                                      <button
+                                        type="button"
+                                        aria-label={`Increase ${row.name} quantity`}
+                                        onClick={() =>
+                                          setOrderItemDrafts((prev) => ({
+                                            ...prev,
+                                            [row.productId]: row.quantity + 1,
+                                          }))
+                                        }
+                                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#D5E0EC] bg-[#F6F9FC] hover:bg-[#EAF2FA] text-[#132B45] cursor-pointer"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+
+                                    <div className="col-span-4 sm:col-span-3 text-right">
+                                      <span
+                                        className={`text-sm font-bold whitespace-nowrap ${
+                                          row.quantity === 0
+                                            ? 'text-[#991B1B] line-through'
+                                            : 'text-[#132B45]'
+                                        }`}
+                                      >
+                                        {formatINR(row.lineTotal)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+
+                                {unaddedProductIds.length > 0 && (
+                                  <div className="px-3.5 py-2 bg-[#FAF5E9]/60 flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="text-[#4E657E] font-medium">
+                                      Add other item:
+                                    </span>
+                                    {unaddedProductIds.map((pid) => (
+                                      <button
+                                        key={pid}
+                                        type="button"
+                                        onClick={() =>
+                                          setOrderItemDrafts((prev) => ({
+                                            ...prev,
+                                            [pid]: 0,
+                                          }))
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-[#E5DAC1] bg-white hover:bg-[#FAF5E9] text-[#1D4B7A] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        {config.products[pid].name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="divide-y divide-[#EAF0F6] bg-white">
+                                {order.items.map((item) => (
+                                  <div
+                                    key={item.productId}
+                                    className="px-3.5 py-2.5 grid grid-cols-12 items-center gap-2"
+                                  >
+                                    <div className="col-span-5 sm:col-span-6 min-w-0">
+                                      <p className="text-sm font-bold text-[#132B45] truncate">
+                                        {item.name}
+                                      </p>
+                                      <p className="text-[11px] text-[#4E657E]">
+                                        {formatINR(item.unitPrice)}/cup
+                                        {item.bulkApplied ? ' · 20+ Bulk' : ''}
+                                        {item.originalQuantity !== undefined &&
+                                        item.originalQuantity !== item.quantity
+                                          ? ` · Ordered ${item.originalQuantity}`
+                                          : ''}
+                                      </p>
+                                    </div>
+
+                                    <div className="col-span-4 sm:col-span-3 flex justify-center">
+                                      <span className="px-2.5 py-1 rounded-lg bg-[#FAF5E9] border border-[#E5DAC1] font-mono text-sm font-extrabold text-[#1D4B7A] whitespace-nowrap">
+                                        {item.quantity} cups
+                                      </span>
+                                    </div>
+
+                                    <div className="col-span-3 text-right">
+                                      <span className="text-sm font-bold text-[#132B45] whitespace-nowrap">
+                                        {formatINR(item.lineTotal)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
                             )}
-                            <span className="font-bold text-[#1D4B7A] text-sm">
-                              {formatINR(order.totalAmount)}
-                            </span>
+
+                            <div className="px-3.5 py-2.5 bg-[#F6F9FC] border-t border-[#D5E0EC] space-y-2 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-[#132B45]">
+                                    Total Qty: {previewTotalCups} cups
+                                  </span>
+                                  {!isEditingItems && order.itemsAdjustedAt && (
+                                    <span className="px-2 py-0.5 rounded-md bg-[#FAF5E9] border border-[#E5DAC1] text-[11px] font-semibold text-[#B45309]">
+                                      Qty Adjusted
+                                      {order.itemsAdjustedBy
+                                        ? ` · ${order.itemsAdjustedBy}`
+                                        : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-3">
+                                  {previewBulkSavings > 0 && (
+                                    <span className="font-semibold text-[#166534]">
+                                      Bulk Saved {formatINR(previewBulkSavings)}
+                                    </span>
+                                  )}
+                                  <span className="font-bold text-[#1D4B7A] text-sm">
+                                    {formatINR(previewTotalAmount)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {isEditingItems && (
+                                <>
+                                  {orderItemEditError && (
+                                    <p
+                                      role="alert"
+                                      className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2"
+                                    >
+                                      {orderItemEditError}
+                                    </p>
+                                  )}
+                                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={busyOrderId === order.orderId}
+                                      onClick={handleCancelEditOrderItems}
+                                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D5E0EC] bg-white hover:bg-[#EAF2FA] text-xs font-semibold text-[#132B45] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyOrderId === order.orderId}
+                                      onClick={() => handleSaveOrderItems(order)}
+                                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#1D4B7A] hover:bg-[#153A60] disabled:bg-[#CBD5E1] disabled:text-[#475569] text-white text-xs font-semibold cursor-pointer"
+                                    >
+                                      {busyOrderId === order.orderId
+                                        ? 'Saving Qty...'
+                                        : 'Save Adjusted Qty'}
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
 
                       {!isCancelled && order.status !== 'delivered' && (
                         <div className="rounded-xl bg-[#F6F9FC] border border-[#D5E0EC] p-3.5 space-y-3">

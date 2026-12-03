@@ -550,7 +550,7 @@ export function CheckoutPanel({
                 Your order bag is empty
               </p>
               <p className="mt-1 text-xs text-[#4E657E]">
-                Select cup quantities above. Orders of 20+ Sweet or Plain Dhoi cups drop to ₹17/cup.
+                Select cup quantities above. Orders of 20+ Sweet &amp; Plain Dhoi cups (combined) drop to ₹17/cup.
               </p>
             </div>
           ) : (
