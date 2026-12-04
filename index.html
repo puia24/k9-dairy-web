@@ -14,19 +14,21 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="K9 Dairy" />
     <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
-    <link rel="icon" type="image/svg+xml" href="/k9-logo.svg?v=3" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192-v3.png" />
-    <link rel="shortcut icon" href="/icon-192-v3.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v3.png" />
+    <link rel="icon" type="image/svg+xml" href="/k9-logo.svg?v=4" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192-v4.png" />
+    <link rel="shortcut icon" href="/icon-192-v4.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon-v4.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v4.png" />
+    <link rel="apple-touch-startup-image" href="/icon-1024-v4.png" />
     <meta property="og:title" content="K9 Dairy Delights — Wholesale Dairy Orders" />
     <meta
       property="og:description"
       content="Wholesale online ordering portal for K9 Dairy Delights — fresh Sweet Dhoi, Plain Dhoi, and Rasmalai for shopkeepers."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/icon-512-v3.png" />
+    <meta property="og:image" content="/icon-512-v4.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="/icon-512-v3.png" />
+    <meta name="twitter:image" content="/icon-512-v4.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -35,6 +37,22 @@
     />
   </head>
   <body class="bg-[#F6F9FC] text-[#132B45] antialiased selection:bg-[#1D4B7A]/15 selection:text-[#132B45]">
+    <div
+      id="k9-opening-splash"
+      aria-hidden="true"
+      style="position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#ffffff;transition:opacity 220ms ease-out;"
+    >
+      <img
+        src="/k9-logo.svg?v=4"
+        alt="K9 Dairy Delights"
+        width="136"
+        height="136"
+        style="width:136px;height:136px;object-fit:contain;display:block;"
+      />
+      <span style="font-family:'Outfit',system-ui,sans-serif;font-weight:800;font-size:20px;letter-spacing:-0.01em;color:#132B45;">
+        K9 Dairy Delights
+      </span>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

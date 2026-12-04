@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k9-dairy-shell-v10';
+const CACHE_NAME = 'k9-dairy-shell-v12';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
@@ -7,12 +7,13 @@ const FIRESTORE_ORDERS_URL =
 const APP_SHELL_URLS = [
   '/',
   '/k9-logo.svg',
-  '/k9-logo.svg?v=3',
-  '/icon-192-v3.png',
-  '/icon-512-v3.png',
-  '/icon-maskable-512-v3.png',
+  '/k9-logo.svg?v=4',
+  '/icon-192-v4.png',
+  '/icon-512-v4.png',
+  '/icon-1024-v4.png',
+  '/icon-maskable-512-v4.png',
   '/notification-badge-v2.png',
-  '/apple-touch-icon-v3.png',
+  '/apple-touch-icon-v4.png',
   '/assets/aistudio/Sweet_Dhoi__1__9fa4181c.jpg',
   '/assets/aistudio/Plain_Dhoi__1__d6663c5e.jpg',
   '/assets/aistudio/Rasmalai__1__7e4fb15c.jpg',
@@ -159,7 +160,7 @@ async function showSystemNotification({ title, body, tag, url, soundEnabled }) {
   await self.registration.showNotification(title, {
     body,
     tag,
-    icon: '/icon-192-v3.png',
+    icon: '/icon-192-v4.png',
     badge: '/notification-badge-v2.png',
     renotify: true,
     silent: !useSound,

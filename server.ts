@@ -657,13 +657,37 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
 
-  app.use(['/sw.js', '/manifest.json'], (_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    if (_req.path === '/sw.js') {
-      res.setHeader('Service-Worker-Allowed', '/');
+  app.use(
+    [
+      '/sw.js',
+      '/manifest.json',
+      '/k9-logo.svg',
+      '/apple-touch-icon.png',
+      '/apple-touch-icon-v2.png',
+      '/apple-touch-icon-v3.png',
+      '/apple-touch-icon-v4.png',
+      '/icon-192.png',
+      '/icon-192-v2.png',
+      '/icon-192-v3.png',
+      '/icon-192-v4.png',
+      '/icon-512.png',
+      '/icon-512-v2.png',
+      '/icon-512-v3.png',
+      '/icon-512-v4.png',
+      '/icon-1024-v4.png',
+      '/icon-maskable-512.png',
+      '/icon-maskable-512-v2.png',
+      '/icon-maskable-512-v3.png',
+      '/icon-maskable-512-v4.png',
+    ],
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      if (_req.path === '/sw.js') {
+        res.setHeader('Service-Worker-Allowed', '/');
+      }
+      next();
     }
-    next();
-  });
+  );
 
   if (!isProd) {
     const viteReadyPromise = import('vite').then(

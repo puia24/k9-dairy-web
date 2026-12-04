@@ -275,7 +275,7 @@ export async function triggerBrowserPushNotification(options: {
   } = {
     body: options.body,
     tag: options.tag,
-    icon: '/icon-192-v3.png',
+    icon: '/icon-192-v4.png',
     badge: '/notification-badge-v2.png',
     renotify: true,
     silent: !soundEnabled,
