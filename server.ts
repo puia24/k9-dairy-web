@@ -62,6 +62,8 @@ interface ServerOrderSnapshot {
   deliveryAddress: string;
   phone: string;
   status: string;
+  deleted: boolean;
+  createdAt: string;
   scheduledDeliveryDate: string;
   scheduledDeliveryTime: string;
   cancelledBy: string;
@@ -96,6 +98,8 @@ function normalizeOrder(
     deliveryAddress: String(raw.deliveryAddress || ''),
     phone: String(raw.phone || ''),
     status: String(raw.status || 'pending').toLowerCase(),
+    deleted: raw.deleted === true,
+    createdAt: String(raw.createdAt || ''),
     scheduledDeliveryDate: String(raw.scheduledDeliveryDate || ''),
     scheduledDeliveryTime: String(raw.scheduledDeliveryTime || ''),
     cancelledBy: String(raw.cancelledBy || ''),
@@ -286,7 +290,15 @@ async function dispatchWebPush(
 }
 
 async function notifyAdminsNewOrder(order: ServerOrderSnapshot) {
-  if (order.status !== 'pending') return { sent: 0, failed: 0 };
+  if (order.deleted || order.status !== 'pending') {
+    return { sent: 0, failed: 0 };
+  }
+  if (order.createdAt) {
+    const createdMs = Date.parse(order.createdAt);
+    if (!Number.isNaN(createdMs) && Date.now() - createdMs > 12 * 60 * 60 * 1000) {
+      return { sent: 0, failed: 0 };
+    }
+  }
   const dedupeKey = `new:${order.orderId}`;
   if (isDuplicateEvent(dedupeKey)) return { sent: 0, failed: 0 };
 

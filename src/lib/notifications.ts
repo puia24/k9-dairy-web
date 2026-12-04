@@ -15,6 +15,7 @@ export interface WatchContextPayload {
   savedOrderIds: string[];
   customerPhone: string;
   soundEnabled: boolean;
+  ordersBaselineReady?: boolean;
   knownOrders: Record<
     string,
     {
@@ -274,7 +275,7 @@ export async function triggerBrowserPushNotification(options: {
   } = {
     body: options.body,
     tag: options.tag,
-    icon: '/icon-192-v2.png',
+    icon: '/icon-192-v3.png',
     badge: '/notification-badge-v2.png',
     renotify: true,
     silent: !soundEnabled,

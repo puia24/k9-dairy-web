@@ -2,7 +2,7 @@ import { SalesRecord } from '../types';
 import { formatINR, formatShortDateTime } from './pricing';
 
 const AUTHORIZED_SIGNATURE_SRC = '/assets/aistudio/My_Signature_Final_ccfe4f8f.png';
-const OFFICIAL_LOGO_SRC = '/assets/aistudio/image_efa00e05_008eba53.svg';
+const OFFICIAL_LOGO_SRC = '/k9-logo.svg?v=3';
 
 function loadLocalImage(
   src: string,

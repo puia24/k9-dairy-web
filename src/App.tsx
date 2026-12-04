@@ -200,6 +200,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!initializedOrdersRef.current) return;
+
     const knownOrders: Record<
       string,
       {
@@ -222,6 +224,7 @@ export default function App() {
       customerPhone:
         customerUser?.phone || activeOrderPhone || loadSavedShopPhone(),
       soundEnabled: appSettings.soundEnabled,
+      ordersBaselineReady: true,
       knownOrders,
     });
   }, [
@@ -394,7 +397,10 @@ export default function App() {
         // 1. Admin & Staff Push Notification when a new wholesale order arrives
         if (teamMemberRef.current) {
           for (const order of liveOrders) {
-            if (!prevMap.has(order.orderId) && order.status === 'pending') {
+            const createdMs = order.createdAt ? Date.parse(order.createdAt) : NaN;
+            const isRecentOrder =
+              Number.isNaN(createdMs) || Date.now() - createdMs < 12 * 60 * 60 * 1000;
+            if (!prevMap.has(order.orderId) && order.status === 'pending' && isRecentOrder) {
               const title = `New Wholesale Order #${order.orderId}`;
               const body = `${order.customerName} (${order.deliveryAddress}) · ${order.totalCups} cups · ${formatINR(order.totalAmount)}`;
 

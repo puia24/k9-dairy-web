@@ -2,7 +2,7 @@ interface BrandLogoProps {
   className?: string;
 }
 
-export const OFFICIAL_LOGO_SRC = '/assets/aistudio/image_efa00e05_008eba53.svg';
+export const OFFICIAL_LOGO_SRC = '/k9-logo.svg?v=3';
 
 export function BrandLogo({ className = 'w-10 h-10' }: BrandLogoProps) {
   return (

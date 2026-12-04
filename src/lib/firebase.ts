@@ -167,13 +167,32 @@ function sanitizeAnnouncement(
 export function mergeStoreConfig(raw?: Partial<StoreConfig> | null): StoreConfig {
   if (!raw) return DEFAULT_STORE_CONFIG;
   const mergedProducts = { ...DEFAULT_STORE_CONFIG.products };
+  const legacySubtitles = new Set([
+    'Caramelized Mishti Dhoi, slow-cultured in wholesale cups',
+    'Thick, pure cultured curd with rich creamy set',
+    'Soft chhena patties in saffron-pistachio rabri milk',
+  ]);
   for (const id of PRODUCT_ORDER) {
     const incoming = raw.products?.[id];
     if (incoming) {
+      const incomingImage =
+        typeof incoming.image === 'string' &&
+        incoming.image.trim() &&
+        !incoming.image.startsWith('/src/assets/images/product_')
+          ? incoming.image
+          : DEFAULT_STORE_CONFIG.products[id].image;
+      const incomingSubtitle =
+        typeof incoming.subtitle === 'string' &&
+        incoming.subtitle.trim() &&
+        !legacySubtitles.has(incoming.subtitle.trim())
+          ? incoming.subtitle
+          : DEFAULT_STORE_CONFIG.products[id].subtitle;
       mergedProducts[id] = {
         ...DEFAULT_STORE_CONFIG.products[id],
         ...incoming,
         id,
+        image: incomingImage,
+        subtitle: incomingSubtitle,
         price: Number(incoming.price ?? DEFAULT_STORE_CONFIG.products[id].price),
         bulkPrice: Number(incoming.bulkPrice ?? DEFAULT_STORE_CONFIG.products[id].bulkPrice),
         bulkMinQty: Number(incoming.bulkMinQty ?? DEFAULT_STORE_CONFIG.products[id].bulkMinQty),

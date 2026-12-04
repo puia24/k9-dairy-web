@@ -49,15 +49,15 @@ export function ProductCard({
 
   return (
     <article className="bg-white rounded-2xl border border-[#D5E0EC] overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5">
-      {/* 4:3 Studio Product Media */}
-      <div className="relative aspect-[4/3] w-full bg-[#FAF5E9] overflow-hidden">
+      {/* 5:3 Product Label Media */}
+      <div className="relative aspect-[5/3] w-full bg-[#FAF5E9] overflow-hidden border-b border-[#EAF0F6]">
         {!imgError ? (
           <img
             src={product.image}
             alt={`${product.name} wholesale cup by K9 Dairy Delights`}
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-contain block"
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#F6F9FC] to-[#F4E8CF] text-[#4E657E]">

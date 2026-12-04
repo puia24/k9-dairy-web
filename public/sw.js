@@ -1,18 +1,21 @@
-const CACHE_NAME = 'k9-dairy-shell-v8';
+const CACHE_NAME = 'k9-dairy-shell-v10';
 const SW_STATE_CACHE = 'k9-sw-state';
 const WATCH_CONTEXT_KEY = '/__k9_watch_context__';
 const FIRESTORE_ORDERS_URL =
-  'https://firestore.googleapis.com/v1/projects/k9-dairy-live/databases/(default)/documents/orders?pageSize=50';
+  'https://firestore.googleapis.com/v1/projects/k9-dairy-live/databases/(default)/documents/orders?pageSize=300';
 
 const APP_SHELL_URLS = [
   '/',
   '/k9-logo.svg',
-  '/assets/aistudio/image_efa00e05_008eba53.svg',
-  '/icon-192-v2.png',
-  '/icon-512-v2.png',
-  '/icon-maskable-512-v2.png',
+  '/k9-logo.svg?v=3',
+  '/icon-192-v3.png',
+  '/icon-512-v3.png',
+  '/icon-maskable-512-v3.png',
   '/notification-badge-v2.png',
-  '/apple-touch-icon-v2.png',
+  '/apple-touch-icon-v3.png',
+  '/assets/aistudio/Sweet_Dhoi__1__9fa4181c.jpg',
+  '/assets/aistudio/Plain_Dhoi__1__d6663c5e.jpg',
+  '/assets/aistudio/Rasmalai__1__7e4fb15c.jpg',
 ];
 
 self.addEventListener('install', (event) => {
@@ -94,6 +97,11 @@ function readFsNumber(field) {
   return 0;
 }
 
+function readFsBool(field) {
+  if (!field) return false;
+  return field.booleanValue === true;
+}
+
 function parseFirestoreDoc(doc) {
   const fields = doc.fields || {};
   const docId = (doc.name || '').split('/').pop() || '';
@@ -103,12 +111,22 @@ function parseFirestoreDoc(doc) {
     deliveryAddress: readFsString(fields.deliveryAddress) || '',
     phone: readFsString(fields.phone) || '',
     status: (readFsString(fields.status) || 'pending').toLowerCase(),
+    deleted: readFsBool(fields.deleted),
+    createdAt: readFsString(fields.createdAt) || '',
     scheduledDeliveryDate: readFsString(fields.scheduledDeliveryDate) || '',
     scheduledDeliveryTime: readFsString(fields.scheduledDeliveryTime) || '',
     cancelledBy: readFsString(fields.cancelledBy) || '',
     totalCups: readFsNumber(fields.totalCups),
     totalAmount: readFsNumber(fields.totalAmount),
   };
+}
+
+function isRecentOrder(createdAt, maxAgeMs = 12 * 60 * 60 * 1000) {
+  if (!createdAt) return false;
+  const ts = Date.parse(createdAt);
+  if (Number.isNaN(ts)) return false;
+  const age = Date.now() - ts;
+  return age >= -5 * 60 * 1000 && age <= maxAgeMs;
 }
 
 async function loadWatchContext() {
@@ -141,7 +159,7 @@ async function showSystemNotification({ title, body, tag, url, soundEnabled }) {
   await self.registration.showNotification(title, {
     body,
     tag,
-    icon: '/icon-192-v2.png',
+    icon: '/icon-192-v3.png',
     badge: '/notification-badge-v2.png',
     renotify: true,
     silent: !useSound,
@@ -172,13 +190,18 @@ async function checkOrdersInBackground() {
   if (!res.ok) return;
   const data = await res.json();
   const docs = Array.isArray(data.documents) ? data.documents : [];
-  const orders = docs.map(parseFirestoreDoc);
+  const orders = docs.map(parseFirestoreDoc).filter((o) => !o.deleted);
 
   const prevMap = ctx.knownOrders || {};
+  const hasBaseline =
+    ctx.ordersBaselineReady === true || Object.keys(prevMap).length > 0;
   const nextMap = {};
   const savedIds = Array.isArray(ctx.savedOrderIds) ? ctx.savedOrderIds : [];
   const custPhone = normalizePhone(ctx.customerPhone);
   const soundEnabled = ctx.soundEnabled !== false;
+  const notifiedIds = new Set(
+    Array.isArray(ctx.notifiedNewOrderIds) ? ctx.notifiedNewOrderIds : []
+  );
 
   for (const order of orders) {
     nextMap[order.orderId] = {
@@ -187,10 +210,21 @@ async function checkOrdersInBackground() {
       scheduledDeliveryTime: order.scheduledDeliveryTime,
     };
 
+    if (!hasBaseline) {
+      continue;
+    }
+
     const prev = prevMap[order.orderId];
 
-    // 1. Admin / Staff alert for new pending order
-    if (ctx.isTeamMember && !prev && order.status === 'pending') {
+    // 1. Admin / Staff alert only for genuinely new recent pending orders
+    if (
+      ctx.isTeamMember &&
+      !prev &&
+      order.status === 'pending' &&
+      !notifiedIds.has(order.orderId) &&
+      isRecentOrder(order.createdAt)
+    ) {
+      notifiedIds.add(order.orderId);
       await showSystemNotification({
         title: `New Wholesale Order #${order.orderId}`,
         body: `${order.customerName} (${order.deliveryAddress}) · ${order.totalCups} cups · ₹${order.totalAmount}`,
@@ -246,7 +280,9 @@ async function checkOrdersInBackground() {
 
   await saveWatchContext({
     ...ctx,
+    ordersBaselineReady: true,
     knownOrders: nextMap,
+    notifiedNewOrderIds: Array.from(notifiedIds).slice(-100),
     updatedAt: Date.now(),
   });
 }
@@ -256,7 +292,14 @@ self.addEventListener('message', (event) => {
   if (!msg || typeof msg !== 'object') return;
 
   if (msg.type === 'K9_SYNC_WATCH_CONTEXT' && msg.payload) {
-    event.waitUntil(saveWatchContext(msg.payload));
+    event.waitUntil(
+      loadWatchContext().then((existing) =>
+        saveWatchContext({
+          ...msg.payload,
+          notifiedNewOrderIds: existing?.notifiedNewOrderIds || [],
+        })
+      )
+    );
   } else if (msg.type === 'K9_CHECK_ORDERS_NOW') {
     event.waitUntil(checkOrdersInBackground().catch(() => {}));
   }
